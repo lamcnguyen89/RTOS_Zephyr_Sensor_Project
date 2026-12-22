@@ -53,3 +53,38 @@ dkms.conf
 
 # debug information files
 *.dwo
+
+# Zephyr build outputs
+/build/
+/build-*/
+/twister-out/
+
+# Compiled files
+*.o
+*.a
+*.elf
+*.bin
+*.hex
+*.map
+
+# CMake generated files
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+compile_commands.json
+
+# West local workspace metadata
+.west/
+
+# Python virtual environments
+.venv/
+venv/
+__pycache__/
+
+# IDE settings
+.vscode/
+.idea/
+
+# Operating system files
+.DS_Store
+Thumbs.db
