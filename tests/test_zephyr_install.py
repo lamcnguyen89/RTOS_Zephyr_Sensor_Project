@@ -2,7 +2,7 @@
 
 import contextlib
 import hashlib
-import importlib.util
+import types
 import io
 import os
 from pathlib import Path
@@ -16,9 +16,14 @@ import unittest
 from unittest.mock import patch
 
 SCRIPTS = Path(__file__).resolve().parents[1] / 'scripts'
-spec = importlib.util.spec_from_file_location('support', SCRIPTS / 'zephyr_install_support.py')
-support = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(support)
+INSTALLER = SCRIPTS / 'Zephyr_RTOS_Install.sh'
+SCRIPT = INSTALLER.read_text()
+BASH = (shutil.which('bash') if os.name != 'nt'
+        else r'C:/Program Files/Git/bin/bash.exe')
+support = types.ModuleType('support')
+# Test the exact Python embedded in the installer, without running installation.
+embedded = SCRIPT.split("<<'PYTHON_SUPPORT'\n", 1)[1].split('\nPYTHON_SUPPORT', 1)[0]
+exec(compile(embedded, str(INSTALLER), 'exec'), support.__dict__)
 
 
 class SourceTests(unittest.TestCase):
@@ -108,10 +113,77 @@ class SerialTests(unittest.TestCase):
         self.run_capture([b'Hello World! esp32_devkitc\n'], False)
 
 
+
+class BlobRetryTests(unittest.TestCase):
+    def run_fetch(self, failures=0, failure_status=65, interrupt_sleep=False):
+        # Execute the actual download loop with fake west/sleep shell functions.
+        function = SCRIPT.split('fetch_blobs() (', 1)[1].split('\n)\n', 1)[0]
+        harness = """set -Eeuo pipefail
+ZEPHYR_BASE=.
+attempts=0
+west() {
+    attempts=$((attempts + 1))
+    printf 'FETCH %s\\n' "$attempts"
+    if ((attempts <= FAILURES)); then return "$FAILURE_STATUS"; fi
+}
+sleep() {
+    printf 'WAIT %s\\n' "$1"
+    if ((INTERRUPT_SLEEP)); then kill -INT "$BASHPID"; fi
+}
+fetch_blobs() (
+""" + function + '\n)\nfetch_blobs\n'
+        env = dict(os.environ, FAILURES=str(failures), FAILURE_STATUS=str(failure_status),
+                   INTERRUPT_SLEEP=str(int(interrupt_sleep)))
+        return subprocess.run([BASH, '-c', harness], env=env, capture_output=True,
+                              text=True, timeout=10)
+
+    def test_retries_beyond_old_limit_with_capped_delay(self):
+        result = self.run_fetch(failures=35)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(result.stdout.count('FETCH '), 36)
+        waits = [int(line.split()[1]) for line in result.stdout.splitlines()
+                 if line.startswith('WAIT ')]
+        self.assertEqual(waits, [2, 4, 8, 16] + [30] * 31)
+
+    def test_success_needs_no_retry(self):
+        result = self.run_fetch()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.count('FETCH '), 1)
+        self.assertNotIn('WAIT ', result.stdout)
+
+    def test_cancelled_fetch_does_not_retry(self):
+        for status in [130, 143]:
+            with self.subTest(status=status):
+                result = self.run_fetch(failures=1, failure_status=status)
+                self.assertEqual(result.returncode, status, result.stderr)
+                self.assertEqual(result.stdout.count('FETCH '), 1)
+                self.assertNotIn('WAIT ', result.stdout)
+
+    def test_ctrl_c_during_retry_wait_stops(self):
+        result = self.run_fetch(failures=35, interrupt_sleep=True)
+        self.assertEqual(result.returncode, 130, result.stderr)
+        self.assertEqual(result.stdout.count('FETCH '), 1)
+
 class CommandLineTests(unittest.TestCase):
     def invoke(self, *args):
-        return subprocess.run(['bash', str(SCRIPTS / 'Zephyr_RTOS_Install.sh'), *args],
+        return subprocess.run([BASH, str(INSTALLER), *args],
                               capture_output=True, text=True)
+
+    def test_source_env_only_without_installation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            scripts = Path(directory) / 'project with spaces' / 'scripts'
+            scripts.mkdir(parents=True)
+            installer = scripts / INSTALLER.name
+            shutil.copy2(INSTALLER, installer)
+            result = subprocess.run([BASH, '-c',
+                'flags=$-; source "$1" --env || exit; '
+                '[[ "$ZEPHYR_BASE" == "$ZEPHYR_PROJECT_ROOT/zephyr" ]] || exit 1; '
+                '[[ -d "$TMPDIR" && "$-" == "$flags" ]] || exit 1; '
+                'printf "Environment ready\\n"', 'bash', installer.as_posix()],
+                capture_output=True, text=True, timeout=10)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(result.stdout, 'Environment ready\n')
+            self.assertFalse((scripts.parent / 'install-logs').exists())
 
     def test_help(self):
         result = self.invoke('--help')
@@ -128,7 +200,8 @@ class CommandLineTests(unittest.TestCase):
                 self.assertNotIn('Ubuntu packages', result.stdout)
 
 
-@unittest.skipIf(os.geteuid() == 0, 'Installer deliberately refuses root execution')
+@unittest.skipIf(os.name == 'nt' or getattr(os, 'geteuid', lambda: 0)() == 0,
+                     'Requires a non-root Linux host')
 class WorkflowTests(unittest.TestCase):
     """Exercise shell sequencing with disposable tools; never invoke real west/pip."""
 
@@ -140,8 +213,9 @@ class WorkflowTests(unittest.TestCase):
             bin_dir.mkdir()
             for relative in ['.west', '.venv/bin', 'zephyr', 'scripts', 'zephyr-sdk-0.17.2']:
                 (workspace / relative).mkdir(parents=True, exist_ok=True)
-            for script in ['Zephyr_RTOS_Install.sh', 'zephyr_install_support.py', 'zephyr_env.sh', 'install_zephyr_sdk.sh', 'fetch_zephyr_blobs.sh', 'requirements-esp32.txt']:
+            for script in ['Zephyr_RTOS_Install.sh']:
                 shutil.copy2(SCRIPTS / script, workspace / 'scripts' / script)
+            shutil.copy2(SCRIPTS.parent / 'requirements-esp32.txt', workspace)
             sdk = workspace / 'zephyr-sdk-0.17.2'
             (sdk / 'sdk_version').write_text('0.17.2')
             (sdk / '.project-setup-complete').touch()
@@ -175,7 +249,7 @@ elif tool == 'west':
         build = pathlib.Path(args[args.index('-d') + 1]) / 'zephyr'
         build.mkdir(parents=True)
         (build / 'zephyr.bin').write_bytes(b'test-firmware')
-elif tool == 'python':
+elif tool in ('python', 'python3'):
     if args[:4] == ['-m', 'pip', 'install', '-r']:
         requirements = pathlib.Path(args[4]).read_text()
         assert 'esptool==4.8.1' in requirements
@@ -189,6 +263,8 @@ elif tool == 'python':
         print('Detected flash size: ' + os.environ['TEST_FLASH_SIZE'])
     elif len(args) > 1 and args[1] == 'verify':
         sys.exit(int(os.environ['TEST_VERIFY_STATUS']))
+    else:
+        os.execv(sys.executable, [sys.executable, *args])
 elif tool == 'cmake':
     print('cmake version 3.22.1')
 elif tool == 'dtc':
@@ -199,7 +275,7 @@ else:
     raise RuntimeError('Unexpected test command: ' + tool)
 ''')
             dispatcher.chmod(0o755)
-            for name in ['git', 'west', 'python', 'cmake', 'dtc', 'sleep']:
+            for name in ['git', 'west', 'python', 'python3', 'cmake', 'dtc', 'sleep']:
                 (bin_dir / name).symlink_to(dispatcher)
             (workspace / '.venv/bin/python').symlink_to(dispatcher)
             calls = root / 'calls'
@@ -208,7 +284,7 @@ else:
                        TEST_VERIFY_STATUS=verify_status, TEST_BUILD_STATUS=build_status,
                        TEST_BLOB_FAILURES=blob_failures)
             result = subprocess.run(
-                ['bash', str(workspace / 'scripts/Zephyr_RTOS_Install.sh'),
+                [BASH, str(workspace / 'scripts/Zephyr_RTOS_Install.sh'),
                  '--skip-system-packages',
                  '--port', '/dev/null', *options],
                 env=env, capture_output=True, text=True)
@@ -258,16 +334,15 @@ else:
         self.assertIn('sleep 4\n', calls)
         self.assertIn('SUCCESS:', result.stdout)
 
-    def test_blob_retry_exhaustion_stops_build_and_flash(self):
-        result, calls = self.run_workflow(blob_failures='10')
-        self.assertEqual(result.returncode, 65, result.stdout + result.stderr)
-        self.assertEqual(calls.count('west blobs fetch hal_espressif'), 5)
-        self.assertEqual(calls.count('sleep '), 4)
-        self.assertNotIn('west build', calls)
-        self.assertNotIn('west flash', calls)
-        self.assertNotIn('SUCCESS:', result.stdout)
+    def test_blob_retry_has_no_attempt_limit(self):
+        result, calls = self.run_workflow(blob_failures='35')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(calls.count('west blobs fetch hal_espressif'), 36)
+        self.assertEqual(calls.count('sleep 30\n'), 31)
+        self.assertIn('SUCCESS:', result.stdout)
 
 
+@unittest.skipIf(os.name == 'nt', 'SDK fixtures require Linux tools and symlinks')
 class LocalSdkTests(unittest.TestCase):
     def check_install(self, corrupt=False):
         with tempfile.TemporaryDirectory() as directory:
@@ -275,7 +350,7 @@ class LocalSdkTests(unittest.TestCase):
             project = root / 'project'
             scripts = project / 'scripts'
             scripts.mkdir(parents=True)
-            for name in ['install_zephyr_sdk.sh', 'zephyr_env.sh']:
+            for name in ['Zephyr_RTOS_Install.sh']:
                 shutil.copy2(SCRIPTS / name, scripts / name)
             fixtures = root / 'fixtures'
             fixtures.mkdir()
@@ -317,7 +392,12 @@ shutil.copyfile(pathlib.Path(os.environ['SDK_FIXTURES']) / args[-1].rsplit('/', 
             env = dict(os.environ, PATH=f'{bin_dir}:{os.environ["PATH"]}',
                        SDK_FIXTURES=str(fixtures), ZEPHYR_SDK_INSTALL_DIR='/outside/sdk',
                        XDG_CACHE_HOME='/outside/cache')
-            command = ['bash', str(scripts / 'install_zephyr_sdk.sh')]
+            # Run the embedded SDK function without host or installation checks.
+            definitions = SCRIPT.split('SCRIPT_DIR=', 1)[0]
+            # BASH_SOURCE needs an actual script path for environment discovery.
+            harness = scripts / 'sdk-test.sh'
+            harness.write_text(definitions + '\nsetup_environment\ninstall_sdk\n')
+            command = [BASH, str(harness)]
             result = subprocess.run(command, cwd=root, env=env, capture_output=True, text=True)
             sdk = project / sdk_name
             if corrupt:
@@ -345,7 +425,7 @@ shutil.copyfile(pathlib.Path(os.environ['SDK_FIXTURES']) / args[-1].rsplit('/', 
                  'tools/example/file', '.west/config', '.venv/pyvenv.cfg',
                  'zephyr-sdk-0.17.2/sdk_version', '.cache/tmp/file',
                  'build/esp32-hello/file', 'install-logs/file']
-        result = subprocess.run(['git', 'check-ignore', '--no-index', *paths],
+        result = subprocess.run(['git', '-c', f'safe.directory={project.as_posix()}', 'check-ignore', '--no-index', *paths],
                                 cwd=project, capture_output=True, text=True)
         self.assertEqual(set(result.stdout.splitlines()), set(paths))
 

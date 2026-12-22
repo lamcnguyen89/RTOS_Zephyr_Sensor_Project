@@ -1,15 +1,243 @@
 #!/usr/bin/env bash
 # Ubuntu host setup and ESP-WROOM-32 Hello World installation.
 # See ../Documentation/Installing_Zephyr_RTOS_ESP32.md.
+# Environment setup is also available without running the installer.
+setup_environment() {
+    ZEPHYR_PROJECT_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
+    export ZEPHYR_PROJECT_ROOT
+    export ZEPHYR_BASE="$ZEPHYR_PROJECT_ROOT/zephyr"
+    export ZEPHYR_TOOLCHAIN_VARIANT=zephyr
+    export ZEPHYR_SDK_INSTALL_DIR="$ZEPHYR_PROJECT_ROOT/zephyr-sdk-0.17.2"
+    export XDG_CACHE_HOME="$ZEPHYR_PROJECT_ROOT/.cache"
+    export PIP_CACHE_DIR="$XDG_CACHE_HOME/pip"
+    export CCACHE_DIR="$XDG_CACHE_HOME/ccache"
+    export TMPDIR="$XDG_CACHE_HOME/tmp"
+    export WEST_CONFIG_GLOBAL="$XDG_CACHE_HOME/westconfig"
+    export PYTHONNOUSERSITE=1
+    mkdir -p "$TMPDIR" "$PIP_CACHE_DIR" "$CCACHE_DIR"
+    if [[ -f "$ZEPHYR_PROJECT_ROOT/.venv/bin/activate" ]]; then
+        # shellcheck disable=SC1091
+        source "$ZEPHYR_PROJECT_ROOT/.venv/bin/activate"
+    fi
+}
+
+# Sourcing only prepares this shell; never install or flash as a side effect.
+if [[ "${BASH_SOURCE[0]}" != "$0" ]]; then
+    if [[ $# == 1 && "$1" == --env ]]; then
+        setup_environment
+        return
+    fi
+    printf 'Use: source scripts/Zephyr_RTOS_Install.sh --env\n' >&2
+    return 2
+fi
+
 set -Eeuo pipefail
 
+python_support() {
+    python3 - "$@" <<'PYTHON_SUPPORT'
+#!/usr/bin/env python3
+"""APT source inspection and serial verification for Zephyr_RTOS_Install.sh."""
+
+import argparse
+from pathlib import Path
+import re
+import shlex
+import sys
+import time
+
+
+def apt_components(suite, root=Path('/etc/apt')):
+    """Return components from enabled binary sources, in either APT format."""
+    components = set()
+    files = [root / 'sources.list', *sorted((root / 'sources.list.d').glob('*.list')),
+             *sorted((root / 'sources.list.d').glob('*.sources'))]
+    for path in files:
+        if not path.is_file():
+            continue
+        text = path.read_text()
+        if path.suffix != '.sources':
+            for line in text.splitlines():
+                line = line.split('#', 1)[0].strip()
+                line = re.sub(r'^deb\s+\[[^]]*\]\s+', 'deb ', line)
+                fields = shlex.split(line)
+                if len(fields) >= 4 and fields[0] == 'deb' and fields[2] == suite:
+                    components.update(fields[3:])
+            continue
+        # deb822 fields can continue on indented lines; comments are ignored.
+        fields = {}
+        key = None
+        for line in [*text.splitlines(), '']:
+            if line.lstrip().startswith('#'):
+                continue
+            if not line.strip():
+                if (fields.get('enabled', 'yes').lower() != 'no'
+                        and 'deb' in fields.get('types', '').split()
+                        and suite in fields.get('suites', '').split()):
+                    components.update(fields.get('components', '').split())
+                fields, key = {}, None
+            elif line[0].isspace() and key:
+                fields[key] += ' ' + line.strip()
+            elif ':' in line:
+                key, value = line.split(':', 1)
+                key = key.lower()
+                fields[key] = value.strip()
+    return sorted(components)
+
+
+def select_port(ports):
+    # Silicon Labs CP2102/CP210x USB UART as specified for the Inland board.
+    matches = [p.device for p in ports if p.vid == 0x10C4 and p.pid == 0xEA60]
+    if len(matches) != 1:
+        available = ', '.join(p.device for p in ports) or 'none'
+        raise RuntimeError(f'Expected one CP210x adapter, found {len(matches)}. '
+                           f'Available ports: {available}. Use --port DEVICE.')
+    return matches[0]
+
+
+def verify(port, timeout, log_path):
+    import serial
+
+    # Open with GPIO0 released, pulse EN, then capture the new boot's output.
+    connection = serial.Serial(port=None, baudrate=115200, timeout=0.2,
+                               xonxoff=False, rtscts=False, dsrdtr=False,
+                               exclusive=True)
+    connection.dtr = False
+    connection.rts = False
+    connection.port = port
+    with connection:
+        connection.rts = True
+        time.sleep(0.1)
+        connection.reset_input_buffer()
+        connection.rts = False
+        deadline = time.monotonic() + timeout
+        captured = b''
+        with Path(log_path).open('wb') as output:
+            while time.monotonic() < deadline:
+                chunk = connection.read(1024)
+                if not chunk:
+                    continue
+                output.write(chunk)
+                output.flush()
+                print(chunk.decode('utf-8', errors='replace'), end='', flush=True)
+                captured = (captured + chunk)[-65536:]
+                if (b'Booting Zephyr OS' in captured
+                        and b'Hello World! esp32_devkitc' in captured):
+                    return
+    raise RuntimeError(f'No Zephyr boot banner and ESP32 Hello World within {timeout}s. '
+                       f'Press EN/RESET with BOOT released on retry. Serial log: {log_path}')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest='command', required=True)
+    sub.add_parser('apt-components').add_argument('suite')
+    sub.add_parser('detect-port')
+    monitor = sub.add_parser('verify')
+    monitor.add_argument('port')
+    monitor.add_argument('timeout', type=int)
+    monitor.add_argument('log_path')
+    args = parser.parse_args()
+    try:
+        if args.command == 'apt-components':
+            print(' '.join(apt_components(args.suite)))
+        elif args.command == 'detect-port':
+            from serial.tools import list_ports
+            print(select_port(list(list_ports.comports())))
+        else:
+            verify(args.port, args.timeout, args.log_path)
+    except (OSError, RuntimeError) as exc:
+        print(f'ERROR: {exc}', file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
+PYTHON_SUPPORT
+}
+
+# A subshell keeps SDK-local variables and early returns out of the installer.
+install_sdk() (
+SDK_VERSION=0.17.2
+TOOLCHAIN=xtensa-espressif_esp32_zephyr-elf
+case "$(uname -m)" in
+    x86_64) SDK_HOST=linux-x86_64 ;;
+    aarch64) SDK_HOST=linux-aarch64 ;;
+    *) printf 'Unsupported SDK host architecture.\n' >&2; exit 1 ;;
+esac
+SDK_DIR="$ZEPHYR_SDK_INSTALL_DIR"
+DOWNLOADS="$XDG_CACHE_HOME/sdk-downloads"
+RELEASE="https://github.com/zephyrproject-rtos/sdk-ng/releases/download/v$SDK_VERSION"
+COMPILER="$SDK_DIR/$TOOLCHAIN/bin/$TOOLCHAIN-gcc"
+if [[ -f "$SDK_DIR/.project-setup-complete" && -x "$COMPILER" \
+      && -f "$SDK_DIR/sdk_version" && "$(cat "$SDK_DIR/sdk_version")" == "$SDK_VERSION" ]]; then
+    printf 'Using project SDK: %s\n' "$SDK_DIR"
+    exit 0
+fi
+mkdir -p "$DOWNLOADS"
+wget --no-hsts -q --show-progress -O "$DOWNLOADS/sha256.sum.part" "$RELEASE/sha256.sum"
+mv "$DOWNLOADS/sha256.sum.part" "$DOWNLOADS/sha256.sum"
+
+download_verified() {
+    local filename="$1" checksum
+    checksum="$(awk -v name="$filename" '$2 == name || $2 == "*" name {print $1}' "$DOWNLOADS/sha256.sum")"
+    [[ "$checksum" =~ ^[[:xdigit:]]{64}$ ]] || { printf 'Missing SDK checksum: %s\n' "$filename" >&2; return 1; }
+    if [[ ! -f "$DOWNLOADS/$filename" ]] || \
+        ! (cd "$DOWNLOADS" && printf '%s  %s\n' "$checksum" "$filename" | sha256sum --check --status); then
+        wget --no-hsts -q --show-progress -O "$DOWNLOADS/$filename.part" "$RELEASE/$filename"
+        (cd "$DOWNLOADS" && printf '%s  %s.part\n' "$checksum" "$filename" | sha256sum --check)
+        mv "$DOWNLOADS/$filename.part" "$DOWNLOADS/$filename"
+    fi
+}
+
+SDK_ARCHIVE="zephyr-sdk-${SDK_VERSION}_${SDK_HOST}_minimal.tar.xz"
+TOOLCHAIN_ARCHIVE="toolchain_${SDK_HOST}_${TOOLCHAIN}.tar.xz"
+download_verified "$SDK_ARCHIVE"
+download_verified "$TOOLCHAIN_ARCHIVE"
+tar -xf "$DOWNLOADS/$SDK_ARCHIVE" -C "$ZEPHYR_PROJECT_ROOT"
+tar -xf "$DOWNLOADS/$TOOLCHAIN_ARCHIVE" -C "$SDK_DIR"
+# -h installs host tools in the SDK directory; omit -c (global registration).
+"$SDK_DIR/setup.sh" -t "$TOOLCHAIN" -h
+[[ -x "$COMPILER" && "$(cat "$SDK_DIR/sdk_version")" == "$SDK_VERSION" ]]
+touch "$SDK_DIR/.project-setup-complete"
+)
+
+fetch_blobs() (
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    cd "$ZEPHYR_BASE"
+    local attempt=1 delay=2 status
+    printf 'Blob downloads retry until complete. Press Ctrl+C to stop.\n'
+    while true; do
+        printf '\nFetching Espressif blobs (attempt %s). Verified files are reused.\n' "$attempt"
+        if west blobs fetch hal_espressif; then
+            return 0
+        else
+            status=$?
+        fi
+        # Do not turn explicit cancellation into another download attempt.
+        if ((status == 130 || status == 143)); then
+            return "$status"
+        fi
+        printf 'Blob fetch exited %s; retrying in %s seconds (Ctrl+C to stop).\n' \
+            "$status" "$delay" >&2
+        sleep "$delay"
+        attempt=$((attempt + 1))
+        if ((delay < 30)); then
+            delay=$((delay * 2))
+            if ((delay > 30)); then delay=30; fi
+        fi
+    done
+)
+
+
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-SUPPORT="$SCRIPT_DIR/zephyr_install_support.py"
 WORKSPACE="$(cd -- "$SCRIPT_DIR/.." && pwd -P)"
 PORT="${ESP32_PORT:-}"
 VERIFY_TIMEOUT=45
 BUILD_ONLY=0
 SKIP_PACKAGES=0
+DOWNLOAD_MODE=
 STAGE=arguments
 LOG_FILE=
 
@@ -28,6 +256,9 @@ Options:
   --timeout SECONDS       Serial verification timeout, 1-600 (default: 45).
   --skip-system-packages  Skip APT setup and dialout membership changes.
   --build-only            Install tools and build; do not access/flash a board.
+  --fetch-blobs-only      Retry blob downloads only; requires a prepared workspace.
+  --sdk-only              Install/reuse the project SDK only.
+  --env                   When sourced, prepare the development environment only.
   -h, --help              Show this help without changing anything.
 
 Close other serial monitors and connect the ESP32 with a USB data cable.
@@ -35,6 +266,7 @@ If dialout membership is newly added, a logout/login may be needed before
 flashing. Rerun this script afterward; it reuses the pinned workspace/SDK.
 Zephyr, modules, .venv, SDK, caches, builds and logs stay in the project
 containing this script, regardless of the directory you run it from.
+Blob downloads retry indefinitely with a maximum 30-second wait. Ctrl+C stops.
 Logs are saved under PROJECT_ROOT/install-logs/.
 EOF
 }
@@ -48,6 +280,8 @@ failed() {
     exit "$status"
 }
 trap failed ERR
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 while (($#)); do
     case "$1" in
@@ -59,6 +293,10 @@ while (($#)); do
             esac
             shift 2 ;;
         --skip-system-packages) SKIP_PACKAGES=1; shift ;;
+        --fetch-blobs-only|--sdk-only)
+            [[ -z "$DOWNLOAD_MODE" ]] || die 'Choose only one download-only mode.'
+            DOWNLOAD_MODE="$1"; shift ;;
+        --env) die 'Use: source scripts/Zephyr_RTOS_Install.sh --env' ;;
         --build-only) BUILD_ONLY=1; shift ;;
         -h|--help) usage; exit 0 ;;
         *) die "Unknown option: $1 (use --help)." ;;
@@ -76,22 +314,31 @@ source /etc/os-release
 HOST_ARCH="$(dpkg --print-architecture)"
 [[ "$HOST_ARCH" == amd64 || "$HOST_ARCH" == arm64 ]] || die "Unsupported host architecture: $HOST_ARCH"
 command -v python3 >/dev/null || die 'Install python3 first: sudo apt install python3'
-[[ -f "$SUPPORT" ]] || die "Missing helper: $SUPPORT. Keep it beside this script."
 WORKSPACE="$(realpath -m -- "$WORKSPACE")"
 [[ "$WORKSPACE" != / && "$WORKSPACE" != "$HOME" && ! "$WORKSPACE" =~ [[:space:]] ]] \
     || die 'The project must be in a dedicated directory without whitespace.'
-# shellcheck source=zephyr_env.sh
-source "$SCRIPT_DIR/zephyr_env.sh"
+setup_environment
 mkdir -p "$WORKSPACE/install-logs"
 LOG_FILE="$(mktemp "$WORKSPACE/install-logs/install-XXXXXXXX.log")"
 exec > >(tee -a "$LOG_FILE") 2>&1
 printf 'Workspace: %s\nLog: %s\n' "$WORKSPACE" "$LOG_FILE"
 
+case "$DOWNLOAD_MODE" in
+    --fetch-blobs-only)
+        stage 'Espressif binary blob downloads'
+        fetch_blobs
+        exit 0 ;;
+    --sdk-only)
+        stage 'Zephyr SDK'
+        install_sdk
+        exit 0 ;;
+esac
+
 if (( ! SKIP_PACKAGES )); then
     stage 'Ubuntu packages'
     sudo -v
     # Parse both traditional .list files and deb822 .sources files.
-    UPDATE_COMPONENTS="$(python3 "$SUPPORT" apt-components "$VERSION_CODENAME-updates")"
+    UPDATE_COMPONENTS="$(python_support apt-components "$VERSION_CODENAME-updates")"
     if [[ -z "$UPDATE_COMPONENTS" ]]; then
         if [[ "$HOST_ARCH" == amd64 ]]; then
             MIRROR=http://us.archive.ubuntu.com/ubuntu/
@@ -151,15 +398,15 @@ west update
 # ZEPHYR_BASE locates this checkout without writing ~/.cmake/package entries.
 west packages pip --install
 stage 'ESP32 flashing and serial dependencies'
-python -m pip install -r "$SCRIPT_DIR/requirements-esp32.txt"
+python -m pip install -r "$WORKSPACE/requirements-esp32.txt"
 python -c 'import serial, esptool'
 python -m esptool version
 
 stage 'Zephyr SDK'
 cd "$WORKSPACE/zephyr"
-"$SCRIPT_DIR/install_zephyr_sdk.sh"
+install_sdk
 stage 'Espressif binary blob downloads'
-"$SCRIPT_DIR/fetch_zephyr_blobs.sh"
+fetch_blobs
 
 stage 'Build ESP32 Hello World'
 BUILD_DIR="$WORKSPACE/build/esp32-hello"
@@ -173,7 +420,7 @@ fi
 
 stage 'Identify ESP32 and check flash capacity'
 if [[ -z "$PORT" ]]; then
-    PORT="$(python "$SUPPORT" detect-port)"
+    PORT="$(python_support detect-port)"
 fi
 [[ -c "$PORT" ]] || die "Serial device not found: $PORT. Connect the board or use --port DEVICE."
 [[ -r "$PORT" && -w "$PORT" ]] \
@@ -191,5 +438,5 @@ west flash -d "$BUILD_DIR" --runner esp32 --esp-device "$PORT" --esp-baud-rate 1
 stage 'Verify Hello World over serial'
 printf 'Release BOOT. If automatic reset fails, press EN/RESET during the next %s seconds.\n' "$VERIFY_TIMEOUT"
 SERIAL_LOG="$WORKSPACE/install-logs/serial-$(basename "$LOG_FILE")"
-python "$SUPPORT" verify "$PORT" "$VERIFY_TIMEOUT" "$SERIAL_LOG"
+python_support verify "$PORT" "$VERIFY_TIMEOUT" "$SERIAL_LOG"
 printf '\nSUCCESS: Zephyr Hello World received from %s.\nSerial log: %s\n' "$PORT" "$SERIAL_LOG"

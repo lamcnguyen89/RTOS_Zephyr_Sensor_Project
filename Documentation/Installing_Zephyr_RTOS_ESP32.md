@@ -10,7 +10,9 @@ From this project's root directory, connect the ESP32 with a USB data cable, clo
 ./scripts/Zephyr_RTOS_Install.sh
 ```
 
-Run as your normal user. The script invokes `sudo` for Ubuntu packages and serial-group setup, then uses this project root as the west workspace. Zephyr is cloned into `zephyr/`, Python packages are installed into `.venv/`, and the SDK is installed into `zephyr-sdk-0.17.2/`. It adds the Ubuntu updates repository if missing, downloads the pinned release and SDK, builds Hello World, checks for 4 MiB flash, and flashes the board. **Flashing replaces the existing board application.** Keep the helper scripts in `scripts/` together.
+Run as your normal user. The script invokes `sudo` for Ubuntu packages and serial-group setup, then uses this project root as the west workspace. Zephyr is cloned into `zephyr/`, Python packages are installed into `.venv/`, and the SDK is installed into `zephyr-sdk-0.17.2/`. It adds the Ubuntu updates repository if missing, downloads the pinned release and SDK, builds Hello World, checks for 4 MiB flash, and flashes the board. **Flashing replaces the existing board application.** The installer is self-contained; its Python requirements are in `requirements-esp32.txt` at the project root.
+
+Blob downloads retry automatically until they succeed, with waits capped at 30 seconds. Completed files are reused. Press **Ctrl+C** to stop; otherwise the installer continues to the build once all blobs have downloaded.
 
 It automatically selects a single CP210x USB adapter. To select a port explicitly:
 
@@ -129,10 +131,10 @@ Use this project root as the west workspace. The downloaded checkout and depende
 
 ```bash
 cd /path/to/RTOS_Zephyr_Sensor_Project
-source scripts/zephyr_env.sh
+source scripts/Zephyr_RTOS_Install.sh --env
 ```
 
-Replace the example path with your actual project path. The helper sets `ZEPHYR_PROJECT_ROOT`, `ZEPHYR_BASE`, the local SDK path, and project-local cache and temporary directories. It activates `.venv` if it already exists. It does not change your shell startup files.
+Replace the example path with your actual project path. This mode sets `ZEPHYR_PROJECT_ROOT`, `ZEPHYR_BASE`, the local SDK path, and project-local cache and temporary directories. It activates `.venv` if it already exists. It does not change your shell startup files.
 
 For initial setup:
 
@@ -147,33 +149,33 @@ west init -m https://github.com/zephyrproject-rtos/zephyr \
 cd "$ZEPHYR_PROJECT_ROOT"
 west update
 west packages pip --install
-python -m pip install -r "$ZEPHYR_PROJECT_ROOT/scripts/requirements-esp32.txt"
+python -m pip install -r "$ZEPHYR_PROJECT_ROOT/requirements-esp32.txt"
 python -m esptool version
 ```
 
-`west` manages Zephyr's source workspace, builds, and flashing. `west update` downloads the module revisions selected by the release. `ZEPHYR_BASE` from the environment helper locates this checkout without writing a CMake package registration into your home directory.
+`west` manages Zephyr's source workspace, builds, and flashing. `west update` downloads the module revisions selected by the release. `ZEPHYR_BASE` from the installer's environment function locates this checkout without writing a CMake package registration into your home directory.
 
 The separate ESP32 requirements install `esptool` 4.8.1 and `pyserial` 3.5 into the project virtual environment. Zephyr's general Python requirements do not install the `esptool` package used by this guide's `python -m esptool` commands. The version check should print `4.8.1` without accessing the board.
 
 Keep Python packages inside the virtual environment; do not use `sudo pip` or `sudo west`. Activate the environment again whenever you open a new terminal:
 
 ```bash
-source /path/to/RTOS_Zephyr_Sensor_Project/scripts/zephyr_env.sh
+source /path/to/RTOS_Zephyr_Sensor_Project/scripts/Zephyr_RTOS_Install.sh --env
 ```
 
 ## 4. Install the SDK and Espressif binary dependencies
 
 ```bash
 cd "$ZEPHYR_PROJECT_ROOT/zephyr"
-"$ZEPHYR_PROJECT_ROOT/scripts/install_zephyr_sdk.sh"
-"$ZEPHYR_PROJECT_ROOT/scripts/fetch_zephyr_blobs.sh"
+"$ZEPHYR_PROJECT_ROOT/scripts/Zephyr_RTOS_Install.sh" --sdk-only
+"$ZEPHYR_PROJECT_ROOT/scripts/Zephyr_RTOS_Install.sh" --fetch-blobs-only
 ```
 
-The SDK helper downloads the official minimal SDK and ESP32 Xtensa toolchain, checks their SHA-256 checksums against the release checksum file, and installs them with host tools in `zephyr-sdk-0.17.2/` at the project root. Downloads and temporary files stay in `.cache/`. It does not register the SDK globally or reuse an SDK outside the project. The environment helper sets `ZEPHYR_SDK_INSTALL_DIR` explicitly. This follows the SDK's [setup options](https://github.com/zephyrproject-rtos/sdk-ng/blob/v0.17.2/scripts/template_setup_posix), omitting global CMake registration.
+The installer's SDK function downloads the official minimal SDK and ESP32 Xtensa toolchain, checks their SHA-256 checksums against the release checksum file, and installs them with host tools in `zephyr-sdk-0.17.2/` at the project root. Downloads and temporary files stay in `.cache/`. It does not register the SDK globally or reuse an SDK outside the project. The installer's environment function sets `ZEPHYR_SDK_INSTALL_DIR` explicitly. This follows the SDK's [setup options](https://github.com/zephyrproject-rtos/sdk-ng/blob/v0.17.2/scripts/template_setup_posix), omitting global CMake registration.
 
 The Espressif HAL uses binary dependencies, including Wi-Fi and Bluetooth libraries. Fetch them after `west update`, as directed by the [ESP32 board prerequisites](https://github.com/zephyrproject-rtos/zephyr/blob/v4.2.0/boards/espressif/esp32_devkitc/doc/index.rst). A separate Arduino IDE or standalone ESP-IDF installation is not required for this workflow.
 
-The blob helper retries failed fetches up to five times, waiting 2, 4, 8, and 16 seconds between attempts. West reuses files whose checksums match and downloads missing or incomplete files again. A connection reset during this step does not require reinstalling the SDK. To retry only these downloads from the project root, run `./scripts/fetch_zephyr_blobs.sh`; then rerun the installer to continue building and flashing. If all attempts fail, the installer stops before building or flashing and preserves the downloaded files.
+The installer retries blob downloads indefinitely, waiting 2, 4, 8, 16, then at most 30 seconds between attempts. West reuses files whose checksums match and downloads missing or incomplete files again; an incomplete individual file may restart rather than resume byte by byte. The installer proceeds to build and flash only after the fetch succeeds. Press **Ctrl+C** to cancel. Completed downloads are preserved for the next run. To fetch only the blobs, run `./scripts/Zephyr_RTOS_Install.sh --fetch-blobs-only` from the project root. Other setup stages still stop on errors.
 
 ## 5. Connect the board and enable serial access
 
@@ -193,11 +195,11 @@ Add your Ubuntu user to the serial-access group:
 sudo usermod -aG dialout "$USER"
 ```
 
-**Log out of the Ubuntu desktop session and log back in** to apply the new membership. Then open a terminal, source the environment helper using your actual project path, and select the port found above:
+**Log out of the Ubuntu desktop session and log back in** to apply the new membership. Then open a terminal, source the installer with `--env` using your actual project path, and select the port found above:
 
 ```bash
 groups
-source /path/to/RTOS_Zephyr_Sensor_Project/scripts/zephyr_env.sh
+source /path/to/RTOS_Zephyr_Sensor_Project/scripts/Zephyr_RTOS_Install.sh --env
 cd "$ZEPHYR_PROJECT_ROOT/zephyr"
 export ESP32_PORT=/dev/ttyUSB0
 ls -l "$ESP32_PORT"
@@ -278,7 +280,7 @@ The banner version and the board-name suffix may vary. ESP32 ROM messages before
 The Ubuntu packages, SDK, and source workspace persist. Restore the Python environment and port selection, then rebuild and flash as needed:
 
 ```bash
-source /path/to/RTOS_Zephyr_Sensor_Project/scripts/zephyr_env.sh
+source /path/to/RTOS_Zephyr_Sensor_Project/scripts/Zephyr_RTOS_Install.sh --env
 cd "$ZEPHYR_PROJECT_ROOT/zephyr"
 export ESP32_PORT=/dev/ttyUSB0
 
@@ -296,15 +298,15 @@ Use the full pristine-build command in step 6 when changing the board or initial
 | --- | --- |
 | `west: command not found` | Activate `"$ZEPHYR_PROJECT_ROOT/.venv"`; check `python -m pip show west`. |
 | `externally-managed-environment` from pip | Use the virtual environment in step 3 rather than Ubuntu's system Python. |
-| `No module named esptool` | Source `scripts/zephyr_env.sh`, then run `python -m pip install -r "$ZEPHYR_PROJECT_ROOT/scripts/requirements-esp32.txt"`. Verify with `python -m esptool version`. |
+| `No module named esptool` | Source `scripts/Zephyr_RTOS_Install.sh --env`, then run `python -m pip install -r "$ZEPHYR_PROJECT_ROOT/requirements-esp32.txt"`. Verify with `python -m esptool version`. |
 | Unknown west command such as `build` or `sdk` | Change into `"$ZEPHYR_PROJECT_ROOT/zephyr"`; confirm `west update` and Python dependency installation completed. |
 | No `/dev/ttyUSB*` device | Try another data cable or USB port; inspect `lsusb` and `sudo dmesg`. If the driver is missing from the loaded modules, try `sudo modprobe cp210x`, then reconnect. For a VM, pass the USB device through to Ubuntu. |
 | `Permission denied` opening the serial port | Confirm active `dialout` membership after logging out and back in. Check permissions on the selected port. |
 | Port busy or intermittent connection | Close picocom, Arduino serial monitors, and other terminals. `fuser "$ESP32_PORT"` can identify a process using the device. |
 | Upload timeout or failed packet transfer | Use BOOT/EN as described above; retain 115200 upload baud, use a reliable cable, and remove external wiring. |
-| SDK or Xtensa compiler not found | Source `scripts/zephyr_env.sh` from the project root and repeat step 4. Confirm `ZEPHYR_SDK_INSTALL_DIR` points inside this project. |
+| SDK or Xtensa compiler not found | Source `scripts/Zephyr_RTOS_Install.sh --env` from the project root and repeat step 4. Confirm `ZEPHYR_SDK_INSTALL_DIR` points inside this project. |
 | Missing Espressif libraries/blobs | Run `west blobs fetch hal_espressif` inside the workspace, then rebuild. |
-| `Connection reset by peer` while fetching blobs | Run `./scripts/fetch_zephyr_blobs.sh` from the project root to resume with retries. If failures persist, check network/proxy connectivity and the reported download URL. |
+| `Connection reset by peer` while fetching blobs | Run `./scripts/Zephyr_RTOS_Install.sh --fetch-blobs-only` from the project root to resume with retries. If failures persist, check network/proxy connectivity and the reported download URL. |
 | PSRAM initialization error | Rebuild using step 6, which explicitly disables external RAM for this WROOM board. |
 | No Hello World output | Verify the selected port and 115200 console baud; press EN with BOOT released after opening the terminal. Check the complete boot log if it keeps resetting. |
 | Brownout or repeated resets | Check USB power and the cable; test with external peripherals disconnected. |
