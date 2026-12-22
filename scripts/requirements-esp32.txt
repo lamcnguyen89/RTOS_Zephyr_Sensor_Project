@@ -1,0 +1,3 @@
+# Match the esptool bundled with Zephyr v4.2.0's hal_espressif module.
+esptool==4.8.1
+pyserial==3.5

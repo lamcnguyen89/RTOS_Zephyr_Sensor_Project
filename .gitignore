@@ -76,6 +76,15 @@ compile_commands.json
 # West local workspace metadata
 .west/
 
+# Project-local Zephyr checkout, west modules, SDK, and installer data
+/zephyr/
+/modules/
+/bootloader/
+/tools/
+/zephyr-sdk-*/
+/.cache/
+/install-logs/
+
 # Python virtual environments
 .venv/
 venv/

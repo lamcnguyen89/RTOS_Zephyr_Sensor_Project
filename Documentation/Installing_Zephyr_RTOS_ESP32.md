@@ -2,12 +2,61 @@
 
 This guide sets up an Ubuntu development computer, builds Zephyr together with a Hello World application, and flashes that firmware onto the Inland ESP32 board described in [ESP32 Specifications](ESP32_Specifications.md). Zephyr runs on the ESP32; Ubuntu hosts the tools used to build and upload it.
 
+## Automated installation
+
+From this project's root directory, connect the ESP32 with a USB data cable, close other serial monitors, and run:
+
+```bash
+./scripts/Zephyr_RTOS_Install.sh
+```
+
+Run as your normal user. The script invokes `sudo` for Ubuntu packages and serial-group setup, then uses this project root as the west workspace. Zephyr is cloned into `zephyr/`, Python packages are installed into `.venv/`, and the SDK is installed into `zephyr-sdk-0.17.2/`. It adds the Ubuntu updates repository if missing, downloads the pinned release and SDK, builds Hello World, checks for 4 MiB flash, and flashes the board. **Flashing replaces the existing board application.** Keep the helper scripts in `scripts/` together.
+
+It automatically selects a single CP210x USB adapter. To select a port explicitly:
+
+```bash
+./scripts/Zephyr_RTOS_Install.sh --port /dev/ttyUSB0
+```
+
+The script resets the board and listens for both the Zephyr boot banner and `Hello World! esp32_devkitc` at 115200 baud. If automatic reset does not work, release BOOT and press EN/RESET while verification is listening. It exits unsuccessfully if verification times out; a completed flash alone is not reported as success. Installation and serial logs are saved in `install-logs/` in the project root.
+
+If it adds `dialout` membership but cannot access the port yet, log out of Ubuntu and back in, then rerun. Existing matching workspaces and SDK installations are reused; a checkout with a different Zephyr release or tracked changes is rejected rather than overwritten. The `build/esp32-hello` directory is recreated on every run.
+
+Useful options:
+
+```bash
+./scripts/Zephyr_RTOS_Install.sh --help
+# Prepare tools and build without accessing hardware:
+./scripts/Zephyr_RTOS_Install.sh --build-only
+# After system setup, rerun without APT or group changes:
+./scripts/Zephyr_RTOS_Install.sh --skip-system-packages --port /dev/ttyUSB0
+# Allow more time for a manual reset:
+./scripts/Zephyr_RTOS_Install.sh --timeout 90
+```
+
+Generated project-root folders (all ignored by Git):
+
+| Folder | Contents |
+| --- | --- |
+| `zephyr/` | Zephyr source checkout |
+| `modules/`, `bootloader/`, `tools/` | Dependencies fetched by west |
+| `.west/` | Workspace metadata |
+| `.venv/` | Python virtual environment |
+| `zephyr-sdk-0.17.2/` | SDK, ESP32 compiler, and host tools |
+| `build/` | Firmware build output |
+| `.cache/` | Downloads, pip/compiler caches, temporary files, and local west global-config file |
+| `install-logs/` | Installer and serial verification logs |
+
+Only Ubuntu package management and system serial-group setup operate outside the project. The installer no longer accepts `--workspace`; it determines the project root from its own location. Existing installations under your home directory are left untouched and are not reused. Recreate the Python environment locally instead of moving an old virtual environment, whose scripts contain absolute paths.
+
+The manual procedure follows below. The automated installer performs package installation without an additional APT confirmation prompt, preserves existing package holds, and rejects package transactions that would remove installed packages.
+
 ## 1. Hardware and software assumptions
 
 | Item | Used in this guide |
 | --- | --- |
-| Computer | Native Ubuntu 24.04 LTS, x86-64, with Internet access and administrator access for package installation |
-| Also supported by the selected Zephyr release | Ubuntu 22.04 LTS, provided the tool versions below are met |
+| Computer | Native Ubuntu 22.04 LTS (Jammy), x86-64, with Internet access and administrator access for package installation |
+| Also supported by the selected Zephyr release | Ubuntu 24.04 LTS, provided the tool versions below are met |
 | Board | Inland ESP32 core board with an ESP-WROOM-32 module |
 | USB interface | CP2102-GMR USB-to-UART bridge |
 | Zephyr board target | `esp32_devkitc/esp32/procpu` |
@@ -20,7 +69,7 @@ Use a USB **data** cable that fits the board and a reliable USB power source. Th
 
 The DevKitC target is a starting point for this ESP-WROOM-32 board, rather than an Inland-specific board definition. It assumes 4 MiB of flash. The local specifications do not state flash capacity, so check it in step 5 before flashing. Leave external PSRAM disabled for this WROOM module. The selected target's device tree also contains WROVER-specific pin reservations; review those before using GPIO16 or GPIO17 in later sensor work.
 
-Allow several gigabytes of free disk space for Zephyr, its modules, the SDK, and builds. The full SDK installs compilers for multiple architectures and can require substantially more space. Run the commands in order in Bash, stopping to resolve any errors.
+Allow several gigabytes of free disk space for Zephyr, its modules, the SDK, and builds. This installer downloads the ESP32 toolchain rather than compilers for every architecture. Run the commands in order in Bash, stopping to resolve any errors.
 
 The version-specific basis for this guide is Zephyr's [v4.2.0 getting-started guide](https://github.com/zephyrproject-rtos/zephyr/blob/v4.2.0/doc/develop/getting_started/index.rst), [ESP32 board documentation](https://github.com/zephyrproject-rtos/zephyr/blob/v4.2.0/boards/espressif/esp32_devkitc/doc/index.rst), and [SDK version file](https://github.com/zephyrproject-rtos/zephyr/blob/v4.2.0/SDK_VERSION).
 
@@ -49,43 +98,82 @@ dtc --version
 
 For Zephyr 4.2.0, the minimum versions are CMake **3.20.5**, Python **3.10**, and Devicetree Compiler **1.4.6**. These requirements belong to the pinned release; newer Zephyr versions may require newer tools.
 
-## 3. Create a Python environment and download Zephyr
+### Ubuntu 22.04: development-package version conflicts
 
-Use `~/zephyrproject` as a separate SDK/source workspace so downloaded dependencies do not become part of this sensor project's repository. These instructions assume that location is not already an initialized west workspace. If it is, choose another directory and substitute it consistently throughout the guide.
+If installation reports that `libdrm-dev`, `libpulse-dev`, or `python3-dev` require older versions than the installed runtime packages, check that **`jammy-updates` is enabled**. Having only `jammy` and `jammy-security` can leave APT unable to find development packages matching libraries installed from the updates repository. Ubuntu publishes the matching Python packages in [jammy-updates](https://packages.ubuntu.com/jammy-updates/python3).
+
+Inspect the sources and package candidates:
 
 ```bash
-python3 -m venv ~/zephyrproject/.venv
-source ~/zephyrproject/.venv/bin/activate
+cat /etc/apt/sources.list
+grep -R -E 'jammy|Suites:|Enabled:' /etc/apt/sources.list.d/ \
+  --include='*.list' --include='*.sources'
+apt-cache policy python3 python3-dev libdrm2 libdrm-dev libpulse0 libpulse-dev
+```
+
+For Ubuntu 22.04 on x86-64, if no active source includes `jammy-updates`, add it in a separate file and refresh the package index:
+
+```bash
+echo 'deb http://us.archive.ubuntu.com/ubuntu/ jammy-updates main restricted universe multiverse' \
+  | sudo tee /etc/apt/sources.list.d/ubuntu-jammy-updates.list
+sudo apt update
+```
+
+Only add this entry when missing; if an existing entry is disabled, re-enable that entry instead. These release-specific commands are for Ubuntu 22.04, not 24.04. Confirm that `apt update` now lists `jammy-updates`, then repeat the dependency installation command above. Refreshing the index does not itself upgrade installed packages.
+
+Do not force runtime-library downgrades to satisfy the older development packages. The final APT message about “held broken packages” does not by itself identify an actual hold. If the conflict persists after restoring updates, inspect `apt-mark showhold` and `apt-cache policy` before changing anything else. Existing NVIDIA/CUDA package holds should not be removed wholesale to resolve these Ubuntu package mismatches.
+
+## 3. Create a Python environment and download Zephyr
+
+Use this project root as the west workspace. The downloaded checkout and dependencies are excluded from Git. In each new terminal, change into the project and source its environment helper:
+
+```bash
+cd /path/to/RTOS_Zephyr_Sensor_Project
+source scripts/zephyr_env.sh
+```
+
+Replace the example path with your actual project path. The helper sets `ZEPHYR_PROJECT_ROOT`, `ZEPHYR_BASE`, the local SDK path, and project-local cache and temporary directories. It activates `.venv` if it already exists. It does not change your shell startup files.
+
+For initial setup:
+
+```bash
+python3 -m venv "$ZEPHYR_PROJECT_ROOT/.venv"
+source "$ZEPHYR_PROJECT_ROOT/.venv/bin/activate"
 python -m pip install --upgrade pip
 python -m pip install west
 
 west init -m https://github.com/zephyrproject-rtos/zephyr \
-  --mr v4.2.0 ~/zephyrproject
-cd ~/zephyrproject
+  --mr v4.2.0 "$ZEPHYR_PROJECT_ROOT"
+cd "$ZEPHYR_PROJECT_ROOT"
 west update
-west zephyr-export
 west packages pip --install
+python -m pip install -r "$ZEPHYR_PROJECT_ROOT/scripts/requirements-esp32.txt"
+python -m esptool version
 ```
 
-`west` manages Zephyr's source workspace, builds, and flashing. `west update` downloads the module revisions selected by the release. `west zephyr-export` registers this checkout with CMake.
+`west` manages Zephyr's source workspace, builds, and flashing. `west update` downloads the module revisions selected by the release. `ZEPHYR_BASE` from the environment helper locates this checkout without writing a CMake package registration into your home directory.
+
+The separate ESP32 requirements install `esptool` 4.8.1 and `pyserial` 3.5 into the project virtual environment. Zephyr's general Python requirements do not install the `esptool` package used by this guide's `python -m esptool` commands. The version check should print `4.8.1` without accessing the board.
 
 Keep Python packages inside the virtual environment; do not use `sudo pip` or `sudo west`. Activate the environment again whenever you open a new terminal:
 
 ```bash
-source ~/zephyrproject/.venv/bin/activate
+source /path/to/RTOS_Zephyr_Sensor_Project/scripts/zephyr_env.sh
 ```
 
 ## 4. Install the SDK and Espressif binary dependencies
 
 ```bash
-cd ~/zephyrproject/zephyr
-west sdk install --version 0.17.2
-west blobs fetch hal_espressif
+cd "$ZEPHYR_PROJECT_ROOT/zephyr"
+"$ZEPHYR_PROJECT_ROOT/scripts/install_zephyr_sdk.sh"
+"$ZEPHYR_PROJECT_ROOT/scripts/fetch_zephyr_blobs.sh"
 ```
 
-The SDK supplies the cross compiler needed for the ESP32's Xtensa CPU. With the default destination, it installs under `~/zephyr-sdk-0.17.2`, unless that SDK version is already installed elsewhere. The installer registers it for discovery by the build system. To inspect options for installing only selected toolchains, run `west sdk install --help`.
+The SDK helper downloads the official minimal SDK and ESP32 Xtensa toolchain, checks their SHA-256 checksums against the release checksum file, and installs them with host tools in `zephyr-sdk-0.17.2/` at the project root. Downloads and temporary files stay in `.cache/`. It does not register the SDK globally or reuse an SDK outside the project. The environment helper sets `ZEPHYR_SDK_INSTALL_DIR` explicitly. This follows the SDK's [setup options](https://github.com/zephyrproject-rtos/sdk-ng/blob/v0.17.2/scripts/template_setup_posix), omitting global CMake registration.
 
 The Espressif HAL uses binary dependencies, including Wi-Fi and Bluetooth libraries. Fetch them after `west update`, as directed by the [ESP32 board prerequisites](https://github.com/zephyrproject-rtos/zephyr/blob/v4.2.0/boards/espressif/esp32_devkitc/doc/index.rst). A separate Arduino IDE or standalone ESP-IDF installation is not required for this workflow.
+
+The blob helper retries failed fetches up to five times, waiting 2, 4, 8, and 16 seconds between attempts. West reuses files whose checksums match and downloads missing or incomplete files again. A connection reset during this step does not require reinstalling the SDK. To retry only these downloads from the project root, run `./scripts/fetch_zephyr_blobs.sh`; then rerun the installer to continue building and flashing. If all attempts fail, the installer stops before building or flashing and preserves the downloaded files.
 
 ## 5. Connect the board and enable serial access
 
@@ -105,12 +193,12 @@ Add your Ubuntu user to the serial-access group:
 sudo usermod -aG dialout "$USER"
 ```
 
-**Log out of the Ubuntu desktop session and log back in** to apply the new membership. Then open a terminal, restore the environment, and select the port found above:
+**Log out of the Ubuntu desktop session and log back in** to apply the new membership. Then open a terminal, source the environment helper using your actual project path, and select the port found above:
 
 ```bash
 groups
-source ~/zephyrproject/.venv/bin/activate
-cd ~/zephyrproject/zephyr
+source /path/to/RTOS_Zephyr_Sensor_Project/scripts/zephyr_env.sh
+cd "$ZEPHYR_PROJECT_ROOT/zephyr"
 export ESP32_PORT=/dev/ttyUSB0
 ls -l "$ESP32_PORT"
 ```
@@ -130,8 +218,8 @@ Expect identification of an ESP32 and a detected flash size of **4 MB** for the 
 Hello World verifies the compiler, upload path, and serial console without requiring an LED or any sensors. The selected board definition has no `led0` alias, so the generic Blinky sample is not the best first test.
 
 ```bash
-cd ~/zephyrproject/zephyr
-west build -p always -d build/esp32-hello \
+cd "$ZEPHYR_PROJECT_ROOT/zephyr"
+west build -p always -d "$ZEPHYR_PROJECT_ROOT/build/esp32-hello" \
   -b esp32_devkitc/esp32/procpu --no-sysbuild samples/hello_world \
   -- -DCONFIG_ESP_SPIRAM=n
 ```
@@ -141,8 +229,8 @@ Here, `procpu` selects the primary CPU, `-p always` recreates this build directo
 The expected output files include:
 
 ```text
-~/zephyrproject/zephyr/build/esp32-hello/zephyr/zephyr.elf
-~/zephyrproject/zephyr/build/esp32-hello/zephyr/zephyr.bin
+$ZEPHYR_PROJECT_ROOT/build/esp32-hello/zephyr/zephyr.elf
+$ZEPHYR_PROJECT_ROOT/build/esp32-hello/zephyr/zephyr.bin
 ```
 
 Wait for the build to finish successfully before flashing. The [v4.2.0 board definition](https://github.com/zephyrproject-rtos/zephyr/blob/v4.2.0/boards/espressif/esp32_devkitc/esp32_devkitc_procpu.dts) defines UART0 at 115200 baud and the hardware defaults used here.
@@ -152,8 +240,8 @@ Wait for the build to finish successfully before flashing. The [v4.2.0 board def
 Flashing replaces the existing application on the board. Close any serial monitor first so it does not hold the port open.
 
 ```bash
-cd ~/zephyrproject/zephyr
-west flash -d build/esp32-hello --runner esp32 \
+cd "$ZEPHYR_PROJECT_ROOT/zephyr"
+west flash -d "$ZEPHYR_PROJECT_ROOT/build/esp32-hello" --runner esp32 \
   --esp-device "$ESP32_PORT" --esp-baud-rate 115200
 ```
 
@@ -190,12 +278,12 @@ The banner version and the board-name suffix may vary. ESP32 ROM messages before
 The Ubuntu packages, SDK, and source workspace persist. Restore the Python environment and port selection, then rebuild and flash as needed:
 
 ```bash
-source ~/zephyrproject/.venv/bin/activate
-cd ~/zephyrproject/zephyr
+source /path/to/RTOS_Zephyr_Sensor_Project/scripts/zephyr_env.sh
+cd "$ZEPHYR_PROJECT_ROOT/zephyr"
 export ESP32_PORT=/dev/ttyUSB0
 
-west build -d build/esp32-hello
-west flash -d build/esp32-hello --runner esp32 \
+west build -d "$ZEPHYR_PROJECT_ROOT/build/esp32-hello"
+west flash -d "$ZEPHYR_PROJECT_ROOT/build/esp32-hello" --runner esp32 \
   --esp-device "$ESP32_PORT" --esp-baud-rate 115200
 picocom --baud 115200 --flow n "$ESP32_PORT"
 ```
@@ -206,15 +294,17 @@ Use the full pristine-build command in step 6 when changing the board or initial
 
 | Symptom | What to check |
 | --- | --- |
-| `west: command not found` | Activate `~/zephyrproject/.venv`; check `python -m pip show west`. |
+| `west: command not found` | Activate `"$ZEPHYR_PROJECT_ROOT/.venv"`; check `python -m pip show west`. |
 | `externally-managed-environment` from pip | Use the virtual environment in step 3 rather than Ubuntu's system Python. |
-| Unknown west command such as `build` or `sdk` | Change into `~/zephyrproject/zephyr`; confirm `west update` and Python dependency installation completed. |
+| `No module named esptool` | Source `scripts/zephyr_env.sh`, then run `python -m pip install -r "$ZEPHYR_PROJECT_ROOT/scripts/requirements-esp32.txt"`. Verify with `python -m esptool version`. |
+| Unknown west command such as `build` or `sdk` | Change into `"$ZEPHYR_PROJECT_ROOT/zephyr"`; confirm `west update` and Python dependency installation completed. |
 | No `/dev/ttyUSB*` device | Try another data cable or USB port; inspect `lsusb` and `sudo dmesg`. If the driver is missing from the loaded modules, try `sudo modprobe cp210x`, then reconnect. For a VM, pass the USB device through to Ubuntu. |
 | `Permission denied` opening the serial port | Confirm active `dialout` membership after logging out and back in. Check permissions on the selected port. |
 | Port busy or intermittent connection | Close picocom, Arduino serial monitors, and other terminals. `fuser "$ESP32_PORT"` can identify a process using the device. |
 | Upload timeout or failed packet transfer | Use BOOT/EN as described above; retain 115200 upload baud, use a reliable cable, and remove external wiring. |
-| SDK or Xtensa compiler not found | Repeat step 4 and inspect `west sdk list`. Check whether old `ZEPHYR_SDK_INSTALL_DIR` or `ZEPHYR_TOOLCHAIN_VARIANT` environment settings point to another toolchain. |
+| SDK or Xtensa compiler not found | Source `scripts/zephyr_env.sh` from the project root and repeat step 4. Confirm `ZEPHYR_SDK_INSTALL_DIR` points inside this project. |
 | Missing Espressif libraries/blobs | Run `west blobs fetch hal_espressif` inside the workspace, then rebuild. |
+| `Connection reset by peer` while fetching blobs | Run `./scripts/fetch_zephyr_blobs.sh` from the project root to resume with retries. If failures persist, check network/proxy connectivity and the reported download URL. |
 | PSRAM initialization error | Rebuild using step 6, which explicitly disables external RAM for this WROOM board. |
 | No Hello World output | Verify the selected port and 115200 console baud; press EN with BOOT released after opening the terminal. Check the complete boot log if it keeps resetting. |
 | Brownout or repeated resets | Check USB power and the cable; test with external peripherals disconnected. |
