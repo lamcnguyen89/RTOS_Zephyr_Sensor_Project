@@ -1,0 +1,274 @@
+#include <errno.h>
+#include <string.h>
+#include <zephyr/fs/fs.h>
+#include <zephyr/fs/littlefs.h>
+#include <zephyr/settings/settings.h>
+#include <zephyr/storage/flash_map.h>
+#include <zephyr/sys/byteorder.h>
+
+#include "app_settings.h"
+
+#define SETTINGS_MOUNT "/prefs"
+#define SETTINGS_FILE SETTINGS_MOUNT "/settings.bin"
+#define SETTINGS_TEMP SETTINGS_MOUNT "/settings.tmp"
+#define LEGACY_KEY "display/preferences-v1"
+#define SETTINGS_PARTITION_ID FIXED_PARTITION_ID(app_settings_partition)
+
+/* Versioned, byte-aligned file with little-endian signed calibration values. */
+struct settings_record_v1 {
+	uint8_t version[4];
+	struct display_preferences display;
+	uint8_t offsets[2][4];
+	uint8_t radii[2][4];
+};
+
+struct settings_record {
+	struct settings_record_v1 base;
+	uint8_t utc_offset_minutes[2];
+	uint8_t twelve_hour;
+};
+
+static const uint8_t file_version_v1[] = {'S', 'D', 'S', 1};
+static const uint8_t file_version[] = {'S', 'D', 'S', 2};
+static const struct app_preferences defaults = {
+	.display = {.data_view = MENU_ENVIRONMENT, .environment_page = WEATHER, .gps_page = GPS_POSITION},
+};
+
+FS_LITTLEFS_DECLARE_DEFAULT_CONFIG(settings_lfs);
+static struct fs_mount_t settings_mount = {
+	.type = FS_LITTLEFS,
+	.fs_data = &settings_lfs,
+	.storage_dev = (void *)SETTINGS_PARTITION_ID,
+	.mnt_point = SETTINGS_MOUNT,
+	.flags = FS_MOUNT_FLAG_NO_FORMAT,
+};
+
+static bool mounted;
+static bool legacy_ready;
+static struct settings_record last_saved;
+
+static int format_and_mount(void)
+{
+	int ret = fs_mkfs(FS_LITTLEFS, SETTINGS_PARTITION_ID, &settings_lfs, 0);
+
+	return ret < 0 ? ret : fs_mount(&settings_mount);
+}
+
+static int mount_settings(void)
+{
+	const struct flash_area *area;
+	int ret = flash_area_open(SETTINGS_PARTITION_ID, &area);
+
+	if (ret < 0) {
+		return ret;
+	}
+	uint8_t block[256], erased_block[sizeof(block)];
+
+	memset(erased_block, flash_area_erased_val(area), sizeof(erased_block));
+
+	/* A blank partition needs formatting on first boot. Keep existing data if
+	 * a later mount fails, for example when a flash read fails transiently.
+	 */
+	for (size_t offset = 0; offset < area->fa_size; offset += sizeof(block)) {
+		size_t size = MIN(sizeof(block), area->fa_size - offset);
+
+		ret = flash_area_read(area, offset, block, size);
+		if (ret < 0 || memcmp(block, erased_block, size) != 0) {
+			flash_area_close(area);
+			return ret < 0 ? ret : fs_mount(&settings_mount);
+		}
+	}
+	flash_area_close(area);
+	return format_and_mount();
+}
+
+static struct settings_record encode(const struct app_preferences *preferences)
+{
+	struct settings_record record = {
+		.base.display = preferences->display,
+		.twelve_hour = preferences->time.twelve_hour,
+	};
+
+	memcpy(record.base.version, file_version, sizeof(file_version));
+	for (size_t axis = 0; axis < 2; axis++) {
+		sys_put_le32((uint32_t)preferences->compass.offset[axis], record.base.offsets[axis]);
+		sys_put_le32((uint32_t)preferences->compass.radius[axis], record.base.radii[axis]);
+	}
+	sys_put_le16((uint16_t)preferences->time.utc_offset_minutes, record.utc_offset_minutes);
+	return record;
+}
+
+static bool display_valid(const struct display_preferences *display)
+{
+	return (display->data_view <= MENU_GPS_COMPASS || display->data_view == MENU_TIME) &&
+	       display->environment_page < GPS_POSITION &&
+	       display->gps_page >= GPS_POSITION && display->gps_page < PAGE_COUNT &&
+	       display->inverted <= 1;
+}
+
+int app_settings_save(const struct app_preferences *preferences)
+{
+	if (!mounted) {
+		return -ENODEV;
+	}
+	struct settings_record record = encode(preferences);
+
+	if (memcmp(&record, &last_saved, sizeof(record)) == 0) {
+		return 0;
+	}
+	struct fs_file_t file;
+
+	fs_file_t_init(&file);
+	int ret = fs_open(&file, SETTINGS_TEMP, FS_O_CREATE | FS_O_WRITE | FS_O_TRUNC);
+
+	if (ret < 0) {
+		return ret;
+	}
+	ssize_t written = fs_write(&file, &record, sizeof(record));
+
+	ret = fs_close(&file);
+	if (written != (ssize_t)sizeof(record)) {
+		return written < 0 ? written : -EIO;
+	}
+	if (ret < 0) {
+		return ret;
+	}
+	/* Publish the closed file atomically so an interrupted write keeps the old settings. */
+	ret = fs_rename(SETTINGS_TEMP, SETTINGS_FILE);
+	if (ret == 0) {
+		last_saved = record;
+	}
+	return ret;
+}
+
+static ssize_t read_settings(struct settings_record *record)
+{
+	struct fs_dirent entry;
+	int ret = fs_stat(SETTINGS_FILE, &entry);
+
+	if (ret < 0) {
+		return ret;
+	}
+	if (entry.type != FS_DIR_ENTRY_FILE ||
+	    (entry.size != sizeof(*record) && entry.size != sizeof(record->base))) {
+		return -EINVAL;
+	}
+	struct fs_file_t file;
+
+	fs_file_t_init(&file);
+	ret = fs_open(&file, SETTINGS_FILE, FS_O_READ);
+	if (ret < 0) {
+		return ret;
+	}
+	ssize_t len = fs_read(&file, record, entry.size);
+
+	ret = fs_close(&file);
+	if (len != (ssize_t)entry.size) {
+		return len < 0 ? len : -EIO;
+	}
+	return ret < 0 ? ret : len;
+}
+
+int app_settings_load(struct app_preferences *preferences)
+{
+	*preferences = defaults;
+	int ret = mount_settings();
+
+	if (ret < 0) {
+		return ret;
+	}
+	mounted = true;
+	last_saved = encode(&defaults);
+	struct settings_record record = {0};
+	ssize_t len = read_settings(&record);
+
+	if (len == -ENOENT) {
+		struct display_preferences legacy;
+
+		legacy_ready = settings_subsys_init() == 0;
+		if (!legacy_ready) {
+			return -EIO;
+		}
+		len = settings_load_one(LEGACY_KEY, &legacy, sizeof(legacy));
+
+		if (len == 0 || len == -ENOENT) {
+			return 0;
+		}
+		if (len != (ssize_t)sizeof(legacy) || legacy.data_view > MENU_GPS_COMPASS ||
+		    !display_valid(&legacy)) {
+			return -EINVAL;
+		}
+		preferences->display = legacy;
+		memset(&last_saved, 0, sizeof(last_saved));
+		return app_settings_save(preferences);
+	}
+	if (len < 0) {
+		return len;
+	}
+	bool older_file = len == sizeof(record.base) &&
+			  memcmp(record.base.version, file_version_v1, sizeof(file_version_v1)) == 0;
+	bool current_file = len == sizeof(record) &&
+			    memcmp(record.base.version, file_version, sizeof(file_version)) == 0;
+
+	if ((!older_file && !current_file) || !display_valid(&record.base.display)) {
+		return -EINVAL;
+	}
+	preferences->display = record.base.display;
+	for (size_t axis = 0; axis < 2; axis++) {
+		preferences->compass.offset[axis] = (int32_t)sys_get_le32(record.base.offsets[axis]);
+		preferences->compass.radius[axis] = (int32_t)sys_get_le32(record.base.radii[axis]);
+	}
+	if (preferences->compass.radius[0] < 5000 || preferences->compass.radius[1] < 5000) {
+		preferences->compass = defaults.compass;
+	}
+	if (current_file) {
+		int16_t offset = (int16_t)sys_get_le16(record.utc_offset_minutes);
+
+		if (offset >= TIME_ZONE_MIN_MINUTES && offset <= TIME_ZONE_MAX_MINUTES &&
+		    offset % TIME_ZONE_STEP_MINUTES == 0) {
+			preferences->time.utc_offset_minutes = offset;
+		}
+		preferences->time.twelve_hour = record.twelve_hour == 1;
+	}
+	last_saved = record;
+	return older_file ? app_settings_save(preferences) : 0;
+}
+
+int app_settings_reset(struct app_preferences *preferences)
+{
+	if (!legacy_ready) {
+		int ret = settings_subsys_init();
+
+		if (ret < 0) {
+			return ret;
+		}
+		legacy_ready = true;
+	}
+
+	/* Remove the legacy key first so a reset cannot import it on the next boot. */
+	int ret = settings_delete(LEGACY_KEY);
+
+	if (ret < 0 && ret != -ENOENT) {
+		return ret;
+	}
+	if (mounted) {
+		ret = fs_unlink(SETTINGS_TEMP);
+		if (ret < 0 && ret != -ENOENT) {
+			return ret;
+		}
+		ret = fs_unlink(SETTINGS_FILE);
+		if (ret < 0 && ret != -ENOENT) {
+			return ret;
+		}
+	} else {
+		/* A confirmed reset can also recover an unreadable settings partition. */
+		ret = format_and_mount();
+		if (ret < 0) {
+			return ret;
+		}
+		mounted = true;
+	}
+	*preferences = defaults;
+	last_saved = encode(&defaults);
+	return 0;
+}

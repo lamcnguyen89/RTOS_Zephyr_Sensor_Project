@@ -8,7 +8,7 @@ This Inland ESP32 core board is a mini development board based on the ESP-WROOM-
 
 The ESP-WROOM-32 module integrates Wi-Fi and Bluetooth with fewer than 10 external components. It includes an antenna switch, RF balun, power amplifiers, low-noise amplifiers, filters, and power-management modules. It uses TSMC's low-power 40 nm technology for power and RF performance across a variety of applications.
 
-## Technical Specifications
+## Technical Specifications add explanatory comments while keeping the code executable. I’ll also write Documentation/Code_Flow.md to connect the setup, build, and flash scripts with what the ESP32 does after boo
 
 | Specification          | Details                                    |
 | ---------------------- | ------------------------------------------ |

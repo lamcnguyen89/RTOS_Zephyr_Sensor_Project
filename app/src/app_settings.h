@@ -1,0 +1,62 @@
+#ifndef SENSOR_DISPLAY_APP_SETTINGS_H
+#define SENSOR_DISPLAY_APP_SETTINGS_H
+
+#include <stdint.h>
+
+/* The page and group numbers are part of the saved settings format. */
+enum page {
+	WEATHER,
+	ALTITUDE,
+	LIGHT,
+	ACCEL,
+	GYRO,
+	GPS_POSITION,
+	GPS_MOTION,
+	COMPASS,
+	MAGNETIC_FIELD,
+	PAGE_COUNT,
+};
+
+enum menu_option {
+	MENU_ENVIRONMENT,
+	MENU_GPS_COMPASS,
+	MENU_INVERT,
+	MENU_RESET_SETTINGS,
+	MENU_TIME,
+	MENU_OPTION_COUNT,
+};
+
+#define TIME_ZONE_MIN_MINUTES (-12 * 60)
+#define TIME_ZONE_MAX_MINUTES (14 * 60)
+#define TIME_ZONE_STEP_MINUTES 15
+
+struct display_preferences {
+	uint8_t data_view;
+	uint8_t environment_page;
+	uint8_t gps_page;
+	uint8_t units[PAGE_COUNT];
+	uint8_t inverted;
+};
+
+/* X/Y calibration in thousandths of a microtesla. Zero radii mean uncalibrated. */
+struct compass_calibration {
+	int32_t offset[2];
+	int32_t radius[2];
+};
+
+struct time_preferences {
+	int16_t utc_offset_minutes;
+	uint8_t twelve_hour;
+};
+
+struct app_preferences {
+	struct display_preferences display;
+	struct compass_calibration compass;
+	struct time_preferences time;
+};
+
+int app_settings_load(struct app_preferences *preferences);
+int app_settings_save(const struct app_preferences *preferences);
+int app_settings_reset(struct app_preferences *preferences);
+
+#endif

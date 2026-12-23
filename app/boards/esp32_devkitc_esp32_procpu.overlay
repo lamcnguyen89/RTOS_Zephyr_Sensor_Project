@@ -1,6 +1,20 @@
 #include <zephyr/dt-bindings/gpio/gpio.h>
 #include <zephyr/dt-bindings/input/input-event-codes.h>
 
+/* Keep the eight original NVS sectors for migration. Use the rest of the
+ * former storage partition for the settings filesystem.
+ */
+&storage_partition {
+	reg = <0x3b0000 0x8000>;
+};
+
+&{/soc/flash-controller@3ff42000/flash@0/partitions} {
+	app_settings_partition: partition@3b8000 {
+		label = "app-settings";
+		reg = <0x3b8000 0x28000>;
+	};
+};
+
 /* Add the Bonnet controls and external I2C devices to the DevKitC board tree. */
 / {
 	chosen {

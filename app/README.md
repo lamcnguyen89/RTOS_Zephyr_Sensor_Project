@@ -9,16 +9,21 @@ the build, and the firmware's main loop.
 
 ## Controls and units
 
-- **B** opens the menu. **Up / Down** highlight **Environment**,
-  **GPS/Compass**, or **Invert OLED**. Press the joystick **Center** to select.
+- **B** opens the menu. **Up / Down** highlight **Time**, **Environment**,
+  **GPS/Compass**, **Invert OLED**, or **Reset**. Press the joystick
+  **Center** to select.
 - **A** goes back from a sensor page to the menu. Press **A** again to return
   to Environment. If you opened the menu with **B**, **A** dismisses it and
   resumes the page you were viewing.
 - **Invert OLED** switches the colors immediately and leaves the menu open.
-  The setting applies to every screen until changed again or the ESP32 restarts.
+  The setting applies to every screen and survives power cycles.
 - On a sensor screen, **Left / Right** cycle through that group's pages.
   **Up / Down** cycle through the active page's units or options. The ESP32
-  remembers the last page in each group and each page's units until restart.
+  saves each page's units and the last page in each group. Powering it back on
+  restores the last selected group and page.
+- **Reset** opens a confirmation screen. Press **Center** again to
+  erase the saved settings and return to Environment with the default colors
+  and units. Press **A** to cancel. Reset also clears compass calibration.
 
 | Page, in Right button order | Default | Other units |
 | --- | --- | --- |
@@ -32,19 +37,26 @@ the build, and the firmware's main loop.
 
 | Page | Default | Other units and options |
 | --- | --- | --- |
-| GPS Position | Latitude and longitude in decimal degrees | Degrees and decimal minutes |
+| GPS Position | Latitude and longitude in decimal degrees | Degrees and decimal minutes, MGRS |
 | GPS Motion | Altitude in meters, ground speed in km/h | Feet and mph, or feet and knots |
-| Compass | Magnetic heading in degrees | Radians, Compass Cal |
+| Compass | Magnetic heading in degrees | Radians, Compass Cal, and direction (N, NE, E, SE, S, SW, W, NW) |
 | Field | X, Y, and Z in µT | Milligauss |
 
-GPS Position also shows fix status and satellites used. GPS Motion also
-shows HDOP, which has no units.
+The latitude and longitude views also show fix status and satellites used.
+From decimal degrees, press **Down** once to open **GPS MGRS**. Read the grid
+zone and square on the first line, then the six easting digits (`E`) and
+six northing digits (`N`). The polar grid uses a letter in place of the
+numbered zone. The sixth digit in each group gives a tenth of a meter in the
+extended grid format. Keep the first five digits in each group for standard
+one-meter MGRS. Actual position accuracy depends on the GPS fix. GPS Motion
+also shows HDOP, which has no units.
 
 `No GPS data` means the ESP32 hasn't decoded a recent NMEA update.
 `No GPS fix` means it is receiving updates while the receiver is acquiring
 satellites. For a fix, place the antenna where it has a clear view of the sky.
 The heading uses the compass chip's X/Y axes. Keep the unit level for a
-magnetic heading.
+magnetic heading. From the degrees view, press **Down** once for the eight-point
+direction view.
 
 ### Compass calibration
 
@@ -53,10 +65,32 @@ magnetic heading.
 2. Press **Center** to start a 20-second countdown. Keep the assembled unit
    level and slowly rotate it through a full circle before time runs out.
    Press **A** to cancel.
-3. **Cal applied** confirms that the firmware applied the new calibration.
+3. **Cal saved** confirms that the app applied and stored the new calibration.
    Press **Up / Down** to return to the heading. **Try again** means the samples
    did not cover enough of the turn. Canceling or retrying keeps any earlier
-   calibration. Calibration lasts until restart and applies to the heading.
+   calibration. **Cal RAM only** means the new calibration could only be applied
+   for the current session. A saved calibration applies to the heading after restart.
+
+### Settings storage
+
+The app loads `/prefs/settings.bin` at startup. This versioned binary file
+in the ESP32's LittleFS partition stores OLED inversion, each page's units,
+the last selected view, compass calibration, and the clock format and UTC
+offset. On upgrade, the app imports display preferences saved by the previous
+firmware.
+
+## GPS Time
+
+Open **Time** from the main menu to see the GPS time and date (`YYYY-MM-DD`).
+The clock waits for a GPS fix and defaults to UTC in 24-hour format.
+
+- Press **Up / Down** to toggle between 12-hour and 24-hour time.
+- Press **Left / Right** to open **Timezone**. The screen previews local time as
+  you adjust the UTC offset. Use **Up / Down** to change it by 15 minutes, or
+  **Left / Right** to change it by one hour.
+  Press **Center** or **A** to return to the clock.
+- The UTC offset is fixed. If your local time changes for daylight saving,
+  adjust the offset on the **Timezone** screen.
 
 ## Altitude reference
 
@@ -100,8 +134,8 @@ debounces the switches for 30 ms. The controls share the same ground as the OLED
 | --- | --- | --- | --- |
 | Button A | 29 | GPIO25 | Go back or close the menu |
 | Button B | 31 | GPIO26 | Open the menu |
-| Joystick up | 11 | GPIO27 | Move menu highlight up or select next Environment unit |
-| Joystick down | 15 | GPIO32 | Move menu highlight down or select previous Environment unit |
+| Joystick up | 11 | GPIO27 | Move menu highlight up or cycle forward through units |
+| Joystick down | 15 | GPIO32 | Move menu highlight down or cycle backward through units |
 | Joystick left | 13 | GPIO33 | Previous sensor page |
 | Joystick right | 16 | GPIO18 | Next sensor page |
 | Joystick center press | 7 | GPIO19 | Select highlighted menu option |
@@ -160,8 +194,9 @@ with `--port` or set `ESP32_PORT`. To compile without flashing, pass
 picocom --baud 115200 --flow n /dev/ttyUSB0
 ```
 
-The OLED starts on Environment. Press B, Down, then Center to open GPS Position.
-Press Right to see GPS Motion, Compass, and Field. Press A to return to the menu.
+The OLED starts on Environment the first time. Press B and select GPS/Compass
+to open that group, then use Right to cycle through its pages. Press A to return
+to the menu.
 The serial console reports compass detection, the GPS baud rate once data
 arrives, and readings from the displayed page. If the OLED is blank or a page
 shows `Sensor error`, check the console and the shared SDA, SCL, ground, and
@@ -174,7 +209,7 @@ reconnect it without pressing EN or BOOT. The firmware gives the OLED at least
 200 ms to settle and checks for an I²C response before initializing it. If the
 OLED is slow to respond, the app checks again about once a second while
 continuing to report sensor readings. Repeat the cold start several times to
-check that the Environment page appears on its own.
+check that the saved page appears with the units and colors you selected.
 
 If the display stays blank, check the 115200 baud serial console. `OLED at
 0x3c did not respond` points to the panel's power or I²C connection. `OLED

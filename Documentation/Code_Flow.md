@@ -159,15 +159,18 @@ pull-up and reads as pressed when the switch pulls its pin low. The
 
 Zephyr starts its kernel and initializes its drivers. An early app hook keeps
 the 200 ms power-up delay before the BME280 driver starts. Zephyr then calls
-[`main()`](../app/src/main.c), and the app starts in Environment.
+[`main()`](../app/src/main.c), and the app restores its display settings,
+compass calibration, and clock preferences from `/prefs/settings.bin`. The
+first boot starts in Environment.
 
 1. The app waits until at least 100 ms after boot before accessing the LTR559.
    It configures that sensor and the LSM6DS3TR-C, checks the BME280, and calls
    `se100_init()` to detect and initialize the compass. The first conversions
    get another 250 ms to complete.
 2. Every 500 ms, the main loop checks the GPS stream and formats the menu or
-   the readings for the active page. `struct navigation` remembers each
-   group's page and the unit choice for each page.
+   the readings for the active page. When inversion, the active group, a page,
+   or a unit changes, the app saves the preferences to LittleFS. Clock format,
+   UTC offset, and compass calibration update the same file. The **Reset** option removes it.
 3. `prepare_display()` probes the OLED on I²C. It retries about once a second
    until the panel responds, then initializes the driver and allocates the
    character framebuffer with a 10×16 font. The screen fits a title and three
