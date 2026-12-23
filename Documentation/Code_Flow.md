@@ -157,23 +157,25 @@ pull-up and reads as pressed when the switch pulls its pin low. The
 
 ## What happens after the ESP32 resets
 
-Zephyr starts its kernel and initializes its drivers. It then calls
-[`main()`](../app/src/main.c). The app starts in Environment and follows this
-sequence.
+Zephyr starts its kernel and initializes its drivers. An early app hook keeps
+the 200 ms power-up delay before the BME280 driver starts. Zephyr then calls
+[`main()`](../app/src/main.c), and the app starts in Environment.
 
-1. `init_display()` checks the OLED, allocates the character framebuffer in
-   RAM, and selects a 10×16 font. The screen fits four text rows. The first
-   row is a title, and the other three rows hold the readings.
-2. The app waits until at least 100 ms after boot before accessing the LTR559.
+1. The app waits until at least 100 ms after boot before accessing the LTR559.
    It configures that sensor and the LSM6DS3TR-C, checks the BME280, and calls
    `se100_init()` to detect and initialize the compass. The first conversions
    get another 250 ms to complete.
-3. Every 500 ms, the main loop checks the GPS stream and draws the menu or
-   formats readings for the active page. `struct navigation` remembers each
-   group's page and the unit choices for the Environment pages.
+2. Every 500 ms, the main loop checks the GPS stream and formats the menu or
+   the readings for the active page. `struct navigation` remembers each
+   group's page and the unit choice for each page.
+3. `prepare_display()` probes the OLED on I²C. It retries about once a second
+   until the panel responds, then initializes the driver and allocates the
+   character framebuffer with a 10×16 font. The screen fits a title and three
+   rows of readings.
 4. `draw_screen()` clears the buffer in RAM, draws the title and values, and
    inverts the title row so it stands out. `cfb_framebuffer_finalize()` sends
-   the complete bitmap to the OLED over I²C.
+   the complete bitmap to the OLED over I²C. The app sends a checked display-on
+   command after the first successful frame and after a failed update.
 5. The main thread waits for a Bonnet press or the next refresh deadline.
    Waiting for the deadline keeps the reading current without advancing the page.
 
@@ -209,7 +211,7 @@ device and queues press events for the main thread. `navigate()` handles B to
 open the menu and A to go back or close it. In the menu, Up and Down move the
 highlight and Center selects. The inversion option toggles the framebuffer
 setting and redraws the menu. On data screens, Left and Right change pages,
-and Up and Down change units on Environment pages. Input updates appear on
+and Up and Down change units or select compass calibration. Input updates appear on
 the next draw, which the main thread performs immediately after a change.
 
 ### Reading errors and serial output

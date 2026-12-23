@@ -72,6 +72,8 @@
 		/* Use Zephyr's SSD1306 driver for the 128 by 64 Bonnet panel. */
 		compatible = "solomon,ssd1306fb";
 		reg = <0x3c>;
+		/* Let the app wait for a response before the one-time driver init. */
+		zephyr,deferred-init;
 		/* On USB power-up the ESP32 and Bonnet start together. Give the
 		 * panel and its reset circuit time to settle before the first command.
 		 */

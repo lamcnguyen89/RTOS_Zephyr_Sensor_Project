@@ -2,7 +2,9 @@
 #include <errno.h>
 #include <math.h>
 #include <zephyr/display/cfb.h>
+#include <zephyr/drivers/i2c.h>
 #include <zephyr/drivers/sensor.h>
+#include <zephyr/init.h>
 #include <zephyr/input/input.h>
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
@@ -20,16 +22,32 @@ LOG_MODULE_REGISTER(sensor_display, LOG_LEVEL_INF);
 #define SCREEN_WIDTH 128
 #define REFRESH_MS 500
 #define SERIAL_LOG_MS 4000
+#define OLED_RETRY_MS 1000
 #define METERS_PER_FOOT 0.3048
 #define PA_PER_INHG 3386.389
 #define MPS2_PER_G 9.80665
 #define RAD_PER_DEG 0.017453292519943295
+#define COMPASS_CAL_MS 20000
+#define COMPASS_CAL_SAMPLE_MS 150
 
 /* Get handles for devices Zephyr creates from the board overlay. The chosen
  * display points at the OLED, and the weather node uses the BME280 driver.
  */
-static const struct device *const oled = DEVICE_DT_GET(DT_CHOSEN(zephyr_display));
+#define OLED_NODE DT_CHOSEN(zephyr_display)
+static const struct device *const oled = DEVICE_DT_GET(OLED_NODE);
+static const struct i2c_dt_spec oled_i2c = I2C_DT_SPEC_GET(OLED_NODE);
 static const struct device *const weather = DEVICE_DT_GET(DT_NODELABEL(weather));
+
+/* Keep the power-up delay that the OLED driver used to provide before
+ * Zephyr initializes the BME280 on the same bus.
+ */
+static int wait_for_i2c_peripherals(void)
+{
+	k_sleep(K_TIMEOUT_ABS_MS(DT_PROP(OLED_NODE, ready_time_ms)));
+	return 0;
+}
+
+SYS_INIT(wait_for_i2c_peripherals, POST_KERNEL, CONFIG_DISPLAY_INIT_PRIORITY);
 
 /* The enum order is also the order in which the screens appear. PAGE_COUNT
  * sizes tables indexed by page and tells the refresh loop when to wrap.
@@ -77,12 +95,23 @@ static const struct axis_units gyro_units[] = {
 	{"Gyro (rpm)", 60.0 / 360.0},
 };
 
-static const unsigned int unit_counts[GPS_POSITION] = {
+enum compass_mode {
+	COMPASS_DEGREES,
+	COMPASS_RADIANS,
+	COMPASS_CALIBRATE,
+	COMPASS_MODE_COUNT,
+};
+
+static const unsigned int unit_counts[PAGE_COUNT] = {
 	[WEATHER] = 2,
 	[ALTITUDE] = 2,
 	[LIGHT] = 2,
 	[ACCEL] = ARRAY_SIZE(accel_units),
 	[GYRO] = ARRAY_SIZE(gyro_units),
+	[GPS_POSITION] = 2,
+	[GPS_MOTION] = 3,
+	[COMPASS] = COMPASS_MODE_COUNT,
+	[MAGNETIC_FIELD] = 2,
 };
 
 /* Each value row holds up to 12 characters plus the terminating null byte. */
@@ -107,8 +136,17 @@ struct navigation {
 	enum menu_option data_view;
 	enum page environment_page;
 	enum page gps_page;
-	unsigned int units[GPS_POSITION];
+	unsigned int units[PAGE_COUNT];
 };
+
+static struct {
+	int64_t deadline;
+	size_t count;
+	float samples[COMPASS_CAL_MS / COMPASS_CAL_SAMPLE_MS + 1][2];
+	double offset[2];
+	double radius[2];
+	const char *result;
+} compass_cal;
 
 K_MSGQ_DEFINE(bonnet_presses, sizeof(uint16_t), 8, __alignof__(uint16_t));
 
@@ -128,14 +166,9 @@ static void bonnet_input_cb(struct input_event *event, void *user_data)
 /* Listen to the Bonnet's keys only. The ESP32 BOOT button is a separate device. */
 INPUT_CALLBACK_DEFINE(DEVICE_DT_GET(DT_NODELABEL(bonnet_buttons)), bonnet_input_cb, NULL);
 
-static int init_display(void)
+static int init_framebuffer(void)
 {
-	/* Zephyr initialized the SSD1306 before main. Set up the app's separate
-	 * RAM buffer, then select the font by size so the layout fits the screen.
-	 */
-	if (!device_is_ready(oled)) {
-		return -ENODEV;
-	}
+	/* Set up the RAM buffer and select the font that fits the screen layout. */
 	int ret = cfb_framebuffer_init(oled);
 
 	if (ret < 0) {
@@ -149,7 +182,52 @@ static int init_display(void)
 			return cfb_framebuffer_set_font(oled, i);
 		}
 	}
+	cfb_framebuffer_deinit(oled);
 	return -ENOENT;
+}
+
+static bool prepare_display(void)
+{
+	static int64_t next_probe;
+	static int previous_probe_error;
+	static bool init_attempted;
+	static bool framebuffer_ready;
+
+	if (init_attempted || k_uptime_get() < next_probe) {
+		return framebuffer_ready;
+	}
+
+	/* Probe with an address-only write. A late OLED can be retried here
+	 * before Zephyr commits the driver's one-time initialization result.
+	 */
+	int ret = i2c_is_ready_dt(&oled_i2c) ? i2c_write_dt(&oled_i2c, NULL, 0) : -ENODEV;
+
+	if (ret != 0) {
+		if (ret != previous_probe_error) {
+			LOG_WRN("OLED at 0x%02x did not respond (%d). Retrying.", oled_i2c.addr, ret);
+		}
+		if (ret == -EBUSY) {
+			i2c_recover_bus(oled_i2c.bus);
+		}
+		previous_probe_error = ret;
+		next_probe = k_uptime_get() + OLED_RETRY_MS;
+		return false;
+	}
+
+	init_attempted = true;
+	ret = device_init(oled);
+	if (ret != 0) {
+		LOG_ERR("OLED controller initialization failed (%d). Readings continue on serial.",
+			 ret);
+		return false;
+	}
+	ret = init_framebuffer();
+	if (ret != 0) {
+		LOG_ERR("OLED framebuffer setup failed (%d). Readings continue on serial.", ret);
+		return false;
+	}
+	framebuffer_ready = true;
+	return true;
 }
 
 static int format_altitude(double pressure_pa, unsigned int unit, page_rows rows)
@@ -274,11 +352,42 @@ static const char *page_heading(enum page page, unsigned int unit)
 	if (page == GYRO) {
 		return gyro_units[unit].heading;
 	}
+	if (page == GPS_POSITION && unit == 1) {
+		return "GPS Deg/Min";
+	}
+	if (page == COMPASS && unit == COMPASS_CALIBRATE) {
+		return "Compass Cal";
+	}
+	if (page == MAGNETIC_FIELD && unit == 1) {
+		return "Field (mG)";
+	}
 	return title[page];
 }
 
-static int read_gps(enum page page, page_rows rows)
+static void format_coordinate(char *row, size_t size, double degrees, char direction,
+			      unsigned int unit)
 {
+	if (unit == 0) {
+		snprintk(row, size, "%.5f %c", fabs(degrees), direction);
+		return;
+	}
+	/* Round before splitting degrees and minutes so 60.000 carries over. */
+	unsigned int total = (unsigned int)(fabs(degrees) * 60000.0 + 0.5);
+	unsigned int minutes = total % 60000;
+	unsigned int whole_degrees = total / 60000;
+
+	if (whole_degrees > 180) {
+		snprintk(row, size, "Invalid");
+		return;
+	}
+	snprintk(row, size, "%u %02u.%03u %c", whole_degrees, minutes / 1000,
+		 minutes % 1000, direction);
+}
+
+static int read_gps(enum page page, unsigned int unit, page_rows rows)
+{
+	static const char *const speed_units[] = {"km/h", "mph", "kt"};
+	static const double speed_scales[] = {0.0036, 0.0036 / 1.609344, 0.0036 / 1.852};
 	struct gnss_data data;
 
 	if (!se100_read_gps(&data)) {
@@ -294,18 +403,104 @@ static int read_gps(enum page page, page_rows rows)
 		double lon = data.nav_data.longitude / 1e9;
 
 		snprintk(rows[0], sizeof(rows[0]), "Fix %u SV", data.info.satellites_cnt);
-		snprintk(rows[1], sizeof(rows[1]), "%.5f %c", fabs(lat), lat < 0 ? 'S' : 'N');
-		snprintk(rows[2], sizeof(rows[2]), "%.5f %c", fabs(lon), lon < 0 ? 'W' : 'E');
+		format_coordinate(rows[1], sizeof(rows[1]), lat, lat < 0 ? 'S' : 'N', unit);
+		format_coordinate(rows[2], sizeof(rows[2]), lon, lon < 0 ? 'W' : 'E', unit);
 	} else {
-		snprintk(rows[0], sizeof(rows[0]), "Alt %.0f m", data.nav_data.altitude / 1000.0);
-		snprintk(rows[1], sizeof(rows[1]), "%.1f km/h", data.nav_data.speed * 0.0036);
+		double altitude = data.nav_data.altitude / 1000.0;
+
+		snprintk(rows[0], sizeof(rows[0]), "Alt %.0f %s",
+			 unit == 0 ? altitude : altitude / METERS_PER_FOOT, unit == 0 ? "m" : "ft");
+		snprintk(rows[1], sizeof(rows[1]), "%.1f %s", data.nav_data.speed * speed_scales[unit],
+			 speed_units[unit]);
 		snprintk(rows[2], sizeof(rows[2]), "HDOP %.1f", data.info.hdop / 1000.0);
 	}
 	return 0;
 }
 
-static int read_compass(enum page page, page_rows rows)
+static bool finish_compass_calibration(void)
 {
+	if (compass_cal.count < 30) {
+		return false;
+	}
+
+	double offset[2], radius[2];
+
+	for (size_t axis = 0; axis < 2; axis++) {
+		double low = compass_cal.samples[0][axis];
+		double high = low;
+
+		for (size_t i = 1; i < compass_cal.count; i++) {
+			double sample = compass_cal.samples[i][axis];
+
+			low = MIN(low, sample);
+			high = MAX(high, sample);
+		}
+		offset[axis] = (high + low) / 2;
+		radius[axis] = (high - low) / 2;
+		if (radius[axis] < 5.0) {
+			return false;
+		}
+	}
+
+	/* Check that the samples span a full turn around the fitted center. */
+	unsigned int sectors = 0;
+
+	for (size_t i = 0; i < compass_cal.count; i++) {
+		double x = ((double)compass_cal.samples[i][0] - offset[0]) / radius[0];
+		double y = ((double)compass_cal.samples[i][1] - offset[1]) / radius[1];
+		unsigned int sector = (unsigned int)((atan2(y, x) / RAD_PER_DEG + 180.0) / 45.0);
+
+		sectors |= BIT(sector % 8);
+	}
+	if (sectors != BIT_MASK(8)) {
+		return false;
+	}
+	for (size_t axis = 0; axis < 2; axis++) {
+		compass_cal.offset[axis] = offset[axis];
+		compass_cal.radius[axis] = radius[axis];
+	}
+	return true;
+}
+
+static int read_compass_calibration(page_rows rows)
+{
+	if (compass_cal.deadline != 0) {
+		int64_t remaining = compass_cal.deadline - k_uptime_get();
+
+		if (remaining <= 0) {
+			compass_cal.result = finish_compass_calibration() ? "Cal applied" : "Try again";
+			compass_cal.deadline = 0;
+		} else {
+			double field[3];
+			int ret = se100_read_compass(field);
+
+			if (ret == -ENODEV) {
+				compass_cal.result = "No compass";
+				compass_cal.deadline = 0;
+			} else {
+				if (ret == 0 && compass_cal.count < ARRAY_SIZE(compass_cal.samples)) {
+					compass_cal.samples[compass_cal.count][0] = field[0];
+					compass_cal.samples[compass_cal.count][1] = field[1];
+					compass_cal.count++;
+				}
+				snprintk(rows[0], sizeof(rows[0]), "Keep level");
+				snprintk(rows[1], sizeof(rows[1]), "Turn 360 deg");
+				snprintk(rows[2], sizeof(rows[2]), "%2us A:Stop",
+					 (unsigned int)((remaining + 999) / 1000));
+				return 0;
+			}
+		}
+	}
+	snprintk(rows[0], sizeof(rows[0]), "%s", compass_cal.result ? compass_cal.result : "Level turn");
+	snprintk(rows[1], sizeof(rows[1]), "Center:start");
+	return 0;
+}
+
+static int read_compass(enum page page, unsigned int unit, page_rows rows)
+{
+	if (page == COMPASS && unit == COMPASS_CALIBRATE) {
+		return read_compass_calibration(rows);
+	}
 	double field[3];
 	int ret = se100_read_compass(field);
 
@@ -318,22 +513,35 @@ static int read_compass(enum page page, page_rows rows)
 	}
 	if (page == MAGNETIC_FIELD) {
 		for (size_t i = 0; i < ARRAY_SIZE(field); i++) {
-			snprintk(rows[i], sizeof(rows[i]), "%c %7.1f", "XYZ"[i], field[i]);
+			snprintk(rows[i], sizeof(rows[i]), "%c %7.1f", "XYZ"[i],
+				 field[i] * (unit == 0 ? 1.0 : 10.0));
 		}
 		return 0;
 	}
 
-	/* Use the sensor's own horizontal axes for an uncalibrated magnetic bearing. */
+	bool calibrated = compass_cal.radius[0] > 0;
+
+	if (calibrated) {
+		for (size_t axis = 0; axis < 2; axis++) {
+			field[axis] = (field[axis] - compass_cal.offset[axis]) / compass_cal.radius[axis];
+		}
+	}
 	if (field[0] == 0 && field[1] == 0) {
 		snprintk(rows[0], sizeof(rows[0]), "No heading");
 	} else {
 		double angle = atan2(field[1], field[0]) / RAD_PER_DEG;
-		unsigned int heading = (unsigned int)(angle + 360.5) % 360;
 
-		snprintk(rows[0], sizeof(rows[0]), "Mag %03u deg", heading);
+		if (unit == COMPASS_RADIANS) {
+			snprintk(rows[0], sizeof(rows[0]), "Mag %.2f rad",
+				 (angle < 0 ? angle + 360 : angle) * RAD_PER_DEG);
+		} else {
+			unsigned int heading = (unsigned int)(angle + 360.5) % 360;
+
+			snprintk(rows[0], sizeof(rows[0]), "Mag %03u deg", heading);
+		}
 	}
 	snprintk(rows[1], sizeof(rows[1]), "Keep level");
-	snprintk(rows[2], sizeof(rows[2]), "Uncalibrated");
+	snprintk(rows[2], sizeof(rows[2]), "%s", calibrated ? "Calibrated" : "Uncalibrated");
 	return 0;
 }
 
@@ -351,29 +559,41 @@ static int read_page(enum page page, unsigned int unit, page_rows rows)
 		return read_motion(page, unit, rows);
 	case GPS_POSITION:
 	case GPS_MOTION:
-		return read_gps(page, rows);
+		return read_gps(page, unit, rows);
 	case COMPASS:
 	case MAGNETIC_FIELD:
-		return read_compass(page, rows);
+		return read_compass(page, unit, rows);
 	default:
 		return -EINVAL;
 	}
 }
 
-static void flush_screen(int *previous_error)
+static void flush_screen(void)
 {
-	/* Track OLED write errors separately from sensor errors. The next
-	 * refresh still gets a chance to update the display.
-	 */
+	static bool screen_on;
+	static int previous_error;
 	int ret = cfb_framebuffer_finalize(oled);
 
-	if (ret < 0 && ret != *previous_error) {
-		LOG_ERR("OLED write failed (%d)", ret);
+	/* The SSD1306 driver's initialization can succeed even if its display-on
+	 * command fails. Check that command after the first frame and on recovery.
+	 */
+	if (ret == 0 && !screen_on) {
+		ret = display_blanking_off(oled);
+		if (ret == 0) {
+			screen_on = true;
+			LOG_INF("OLED frame sent and display enabled");
+		}
 	}
-	*previous_error = ret;
+	if (ret < 0) {
+		screen_on = false;
+		if (ret != previous_error) {
+			LOG_ERR("OLED update failed (%d). Retrying.", ret);
+		}
+	}
+	previous_error = ret;
 }
 
-static void draw_screen(const char *heading, const char *const rows[3], int *previous_error)
+static void draw_screen(const char *heading, const char *const rows[3])
 {
 	/* Clear and draw in RAM first. Inverting the title band puts dark text
 	 * on a bright background. Finalize sends the completed frame over I2C.
@@ -387,11 +607,19 @@ static void draw_screen(const char *heading, const char *const rows[3], int *pre
 		}
 	}
 
-	flush_screen(previous_error);
+	flush_screen();
 }
 
 static bool navigate(uint16_t key, struct navigation *nav, bool display_ready)
 {
+	if (compass_cal.deadline != 0) {
+		if (key == INPUT_KEY_A) {
+			compass_cal.deadline = 0;
+			compass_cal.result = "Cal canceled";
+			return true;
+		}
+		return false;
+	}
 	if (nav->menu_open) {
 		switch (key) {
 		case INPUT_KEY_A:
@@ -417,6 +645,9 @@ static bool navigate(uint16_t key, struct navigation *nav, bool display_ready)
 		}
 	}
 
+	bool gps_view = nav->data_view == MENU_GPS_COMPASS;
+	enum page *page = gps_view ? &nav->gps_page : &nav->environment_page;
+
 	switch (key) {
 	case INPUT_KEY_A:
 	case INPUT_KEY_B:
@@ -429,25 +660,26 @@ static bool navigate(uint16_t key, struct navigation *nav, bool display_ready)
 		return true;
 	case INPUT_KEY_LEFT:
 	case INPUT_KEY_RIGHT: {
-		bool gps_view = nav->data_view == MENU_GPS_COMPASS;
 		enum page first = gps_view ? GPS_POSITION : WEATHER;
 		unsigned int count = gps_view ? PAGE_COUNT - GPS_POSITION : GPS_POSITION;
-		enum page *page = gps_view ? &nav->gps_page : &nav->environment_page;
 
 		*page = first + (*page - first + (key == INPUT_KEY_LEFT ? count - 1 : 1)) % count;
 		return true;
 	}
 	case INPUT_KEY_UP:
 	case INPUT_KEY_DOWN: {
-		if (nav->data_view != MENU_ENVIRONMENT) {
-			return false;
-		}
-		enum page page = nav->environment_page;
-		unsigned int count = unit_counts[page];
+		unsigned int count = unit_counts[*page];
 
-		nav->units[page] = (nav->units[page] + (key == INPUT_KEY_DOWN ? count - 1 : 1)) % count;
+		nav->units[*page] = (nav->units[*page] + (key == INPUT_KEY_DOWN ? count - 1 : 1)) % count;
 		return true;
 	}
+	case INPUT_KEY_ENTER:
+		if (*page == COMPASS && nav->units[COMPASS] == COMPASS_CALIBRATE) {
+			compass_cal.count = 0;
+			compass_cal.deadline = k_uptime_get() + COMPASS_CAL_MS;
+			return true;
+		}
+		return false;
 	default:
 		return false;
 	}
@@ -455,12 +687,6 @@ static bool navigate(uint16_t key, struct navigation *nav, bool display_ready)
 
 int main(void)
 {
-	int display_status = init_display();
-
-	if (display_status < 0) {
-		LOG_ERR("OLED at 0x3c unavailable (%d). Readings will appear on serial.",
-			display_status);
-	}
 	if (!device_is_ready(DEVICE_DT_GET(DT_NODELABEL(bonnet_buttons)))) {
 		LOG_ERR("Bonnet GPIO keys unavailable");
 	}
@@ -482,7 +708,6 @@ int main(void)
 		[GYRO] = motion_status,
 	};
 	int previous_error[PAGE_COUNT] = {0};
-	int previous_display_error = 0;
 	int64_t next_log = 0;
 	struct navigation nav = {
 		.data_view = MENU_ENVIRONMENT,
@@ -497,7 +722,8 @@ int main(void)
 		/* Set the deadline before reading and drawing so their execution
 		 * time counts toward the 500 ms refresh interval.
 		 */
-		int64_t next_refresh = k_uptime_get() + REFRESH_MS;
+		int refresh_ms = compass_cal.deadline != 0 ? COMPASS_CAL_SAMPLE_MS : REFRESH_MS;
+		int64_t next_refresh = k_uptime_get() + refresh_ms;
 		const char *heading = "Menu";
 		page_rows rows = {0};
 
@@ -510,7 +736,7 @@ int main(void)
 		} else {
 			bool gps_view = nav.data_view == MENU_GPS_COMPASS;
 			enum page page = gps_view ? nav.gps_page : nav.environment_page;
-			unsigned int unit = gps_view ? 0 : nav.units[page];
+			unsigned int unit = nav.units[page];
 			int ret = sensor_status[page];
 
 			heading = page_heading(page, unit);
@@ -531,10 +757,12 @@ int main(void)
 			previous_error[page] = ret;
 		}
 
-		if (display_status == 0) {
+		bool display_ready = prepare_display();
+
+		if (display_ready) {
 			const char *lines[] = {rows[0], rows[1], rows[2]};
 
-			draw_screen(heading, lines, &previous_display_error);
+			draw_screen(heading, lines);
 		}
 
 		/* Redraw immediately after a menu, page, or unit change. */
@@ -542,7 +770,7 @@ int main(void)
 
 		while (k_uptime_get() < next_refresh &&
 		       k_msgq_get(&bonnet_presses, &key, K_TIMEOUT_ABS_MS(next_refresh)) == 0) {
-			if (navigate(key, &nav, display_status == 0)) {
+			if (navigate(key, &nav, display_ready)) {
 				next_log = 0;
 				break;
 			}

@@ -17,8 +17,8 @@ the build, and the firmware's main loop.
 - **Invert OLED** switches the colors immediately and leaves the menu open.
   The setting applies to every screen until changed again or the ESP32 restarts.
 - On a sensor screen, **Left / Right** cycle through that group's pages.
-  On Environment pages, **Up / Down** cycle through units. The ESP32 remembers
-  the last page in each group and each Environment page's units until restart.
+  **Up / Down** cycle through the active page's units or options. The ESP32
+  remembers the last page in each group and each page's units until restart.
 
 | Page, in Right button order | Default | Other units |
 | --- | --- | --- |
@@ -30,18 +30,33 @@ the build, and the firmware's main loop.
 
 ## GPS and compass pages
 
-| Page | Readings |
-| --- | --- |
-| GPS Position | Fix status, satellites used, latitude, and longitude |
-| GPS Motion | Altitude above mean sea level, ground speed, and HDOP |
-| Compass | Approximate magnetic heading in degrees |
-| Field (uT) | Magnetic field along the compass chip's X, Y, and Z axes in µT |
+| Page | Default | Other units and options |
+| --- | --- | --- |
+| GPS Position | Latitude and longitude in decimal degrees | Degrees and decimal minutes |
+| GPS Motion | Altitude in meters, ground speed in km/h | Feet and mph, or feet and knots |
+| Compass | Magnetic heading in degrees | Radians, Compass Cal |
+| Field | X, Y, and Z in µT | Milligauss |
+
+GPS Position also shows fix status and satellites used. GPS Motion also
+shows HDOP, which has no units.
 
 `No GPS data` means the ESP32 hasn't decoded a recent NMEA update.
 `No GPS fix` means it is receiving updates while the receiver is acquiring
 satellites. For a fix, place the antenna where it has a clear view of the sky.
-The heading uses the compass chip's X/Y axes and assumes the unit is level.
-The heading has no calibration, tilt correction, or true-north offset.
+The heading uses the compass chip's X/Y axes. Keep the unit level for a
+magnetic heading.
+
+### Compass calibration
+
+1. Open the **Compass** page in **GPS/Compass**. Press **Up / Down** until
+   the title reads **Compass Cal**.
+2. Press **Center** to start a 20-second countdown. Keep the assembled unit
+   level and slowly rotate it through a full circle before time runs out.
+   Press **A** to cancel.
+3. **Cal applied** confirms that the firmware applied the new calibration.
+   Press **Up / Down** to return to the heading. **Try again** means the samples
+   did not cover enough of the turn. Canceling or retrying keeps any earlier
+   calibration. Calibration lasts until restart and applies to the heading.
 
 ## Altitude reference
 
@@ -109,6 +124,11 @@ the labels on your cable, especially if it has a Pixhawk adapter.
 | Compass SDA | Yellow | GPIO21 (shared SDA) |
 | Compass SCL | Green | GPIO22 (shared SCL) |
 
+For GPS reception, connect the SE100's orange TX lead to the ESP32 pin marked
+`RX2` or `GPIO16`. The white RX lead can stay disconnected. If the SE100 LEDs
+indicate satellite reception and the screen still says `No GPS data`, check
+the orange lead and common ground first.
+
 Use 3.3 V signal levels on the ESP32's UART and I²C pins. Keep I²C pull-ups
 at 3.3 V and use level shifting if your wiring pulls the signals to 5 V.
 See the bundled [SE100 manual](../Documentation/SE100_GPS_Manual.pdf) for the
@@ -150,16 +170,21 @@ power connections.
 ### Cold start over USB
 
 After flashing, close the serial monitor, unplug the ESP32's USB cable, and
-reconnect it without pressing EN or BOOT. The firmware gives the OLED 200 ms
-to settle before it initializes the display. The Environment page should
-appear on its own if the ESP32 boots normally.
+reconnect it without pressing EN or BOOT. The firmware gives the OLED at least
+200 ms to settle and checks for an I²C response before initializing it. If the
+OLED is slow to respond, the app checks again about once a second while
+continuing to report sensor readings. Repeat the cold start several times to
+check that the Environment page appears on its own.
 
-If the display stays blank, try the same test with a USB wall adapter and the
-computer disconnected. This removes the computer's serial control lines from
-the test. If the computer's serial console shows sensor readings while the
-screen is blank, Zephyr is already running and the problem is in the display
-path. EN controls the ESP32's hardware reset, so a chip held in reset can't
-run the display startup code. [Espressif USB serial and reset documentation](https://docs.espressif.com/projects/esptool/en/latest/esp32/advanced-topics/boot-mode-selection.html)
+If the display stays blank, check the 115200 baud serial console. `OLED at
+0x3c did not respond` points to the panel's power or I²C connection. `OLED
+update failed` means a frame write or display-on command failed and will be
+retried. `OLED frame sent and display enabled` confirms both transfers.
+
+If the ESP32 appears to have stopped booting over the computer's USB port,
+repeat the test with a USB wall adapter and the computer disconnected. The
+computer's USB serial control lines can affect the ESP32's reset and boot
+mode. [Espressif USB serial and reset documentation](https://docs.espressif.com/projects/esptool/en/latest/esp32/advanced-topics/boot-mode-selection.html)
 
 Hardware references include the [Adafruit Bonnet guide](https://learn.adafruit.com/adafruit-128x64-oled-bonnet-for-raspberry-pi/usage)
 and [Pimoroni's Stick specifications](https://shop.pimoroni.com/products/multi-sensor-stick).
