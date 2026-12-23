@@ -54,6 +54,16 @@
 	};
 };
 
+/* UART2 uses GPIO16 for RX and GPIO17 for TX on the project's ESP32-WROOM. */
+&uart2 {
+	status = "okay";
+	current-speed = <9600>;
+
+	se100_gps: gps {
+		compatible = "gnss-nmea-generic";
+	};
+};
+
 /* DevKitC sets I2C0 to 100 kHz on GPIO21 (SDA) and GPIO22 (SCL).
  * Every child uses those same wires and responds to its own 7-bit address.
  */
@@ -62,6 +72,10 @@
 		/* Use Zephyr's SSD1306 driver for the 128 by 64 Bonnet panel. */
 		compatible = "solomon,ssd1306fb";
 		reg = <0x3c>;
+		/* On USB power-up the ESP32 and Bonnet start together. Give the
+		 * panel and its reset circuit time to settle before the first command.
+		 */
+		ready-time-ms = <200>;
 		width = <128>;
 		height = <64>;
 		/* Map the frame to the panel from the first column and row. */
@@ -95,5 +109,19 @@
 	motion_sensor: lsm6ds3tr-c@6a {
 		compatible = "st,lsm6ds3tr-c";
 		reg = <0x6a>;
+	};
+
+	/* Detect the installed SE100 compass before starting its driver. */
+	se100_hmc: magnetometer@1e {
+		/* The HMC5983 shares the HMC5883L ID and measurement registers. */
+		compatible = "honeywell,hmc5883l";
+		reg = <0x1e>;
+		zephyr,deferred-init;
+	};
+
+	se100_ist: magnetometer@e {
+		compatible = "isentek,ist8310";
+		reg = <0x0e>;
+		zephyr,deferred-init;
 	};
 };

@@ -1,0 +1,11 @@
+mainmenu "ESP32 sensor display"
+
+source "Kconfig.zephyr"
+
+config SENSOR_DISPLAY_SEA_LEVEL_PRESSURE_PA
+	int "Altitude reference pressure at sea level (Pa)"
+	range 85000 110000
+	default 101325
+	help
+	  Set the local sea-level pressure for a barometric elevation estimate.
+	  The default of 101325 Pa is the standard pressure altitude reference.

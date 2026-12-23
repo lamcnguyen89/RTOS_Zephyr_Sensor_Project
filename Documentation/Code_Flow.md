@@ -1,9 +1,9 @@
 # ESP32 sensor display code flow
 
 The computer builds the firmware and uploads it over USB. The ESP32 then runs
-Zephyr, reads the Pimoroni Multi-Sensor Stick over I²C, and draws the current
-readings on the Adafruit OLED Bonnet. The firmware advances the sensor pages
-on a timer and briefly shows a message when a Bonnet control is pressed.
+Zephyr and draws readings from the Pimoroni Multi-Sensor Stick and Radiolink
+SE100 on the Adafruit OLED Bonnet. Button B opens the menu, the joystick
+highlights and selects an option, and Button A goes back or closes the menu.
 
 ```mermaid
 flowchart LR
@@ -20,8 +20,10 @@ flowchart LR
     Wait --> Read
     Controls["Bonnet buttons and joystick"] --> Event["Queue a debounced press"]
     Event --> Wait
-    Wait --> Message["Show the control message"]
-    Message --> Wait
+    Wait --> Navigate["Handle menu, page, or unit changes"]
+    Navigate --> Read
+    GPS["SE100 GPS sends NMEA over UART2"] --> Fix["Cache the latest fix and receive time"]
+    Fix --> Read
 ```
 
 ## Set up the computer once
@@ -113,22 +115,22 @@ picocom --baud 115200 --flow n /dev/ttyUSB0
 ```
 
 The console shows the Zephyr boot banner and then messages from
-`sensor_display`. If you open the console after boot, wait for the next page
-or press EN/RESET with BOOT released to see startup again.
+`sensor_display`. If you open the console after boot, wait for the next log
+from the active page or press EN/RESET with BOOT released to see startup again.
 
 ## How the build describes the hardware
 
 [CMakeLists.txt](../app/CMakeLists.txt) loads Zephyr's build system and adds
-`main.c` and `stick_sensors.c` to the application. Zephyr combines these sources
-with the kernel and drivers. [prj.conf](../app/prj.conf) enables the I²C, sensor,
-display, character framebuffer, and logging features. It also allocates heap
-and main thread stack space, enables decimal formatting, and selects internal
-RAM for this ESP32 build.
+`main.c`, `stick_sensors.c`, and `se100.c` to the application. Zephyr combines
+these sources with the kernel and drivers. [prj.conf](../app/prj.conf) enables
+the I²C, sensor, display, character framebuffer, GNSS, and logging features.
+It also allocates heap and main thread stack space, enables decimal formatting,
+and selects internal RAM for this ESP32 build.
 
 The [board overlay](../app/boards/esp32_devkitc_esp32_procpu.overlay) extends
 DevKitC's devicetree, which describes how the peripherals are connected. The
 base board defines I²C0 with SDA on GPIO21 and SCL on GPIO22. The overlay adds
-four devices to that bus. Each one responds to a different address.
+the OLED, Stick sensors, and two possible SE100 compass chips to that bus.
 
 | Address | Device | How the app reaches it |
 | --- | --- | --- |
@@ -136,6 +138,11 @@ four devices to that bus. Each one responds to a different address.
 | `0x76` | BME280 | Zephyr's sensor driver. `main.c` uses the `weather` node label. |
 | `0x23` | LTR559 | I²C register reads and writes in `stick_sensors.c`, using the `light_sensor` node label. |
 | `0x6A` | LSM6DS3TR-C | I²C register reads and writes in `stick_sensors.c`, using the `motion_sensor` node label. |
+| `0x1E` | HMC5983 | `se100.c` probes the chip and uses Zephyr's register-compatible HMC5883L sensor driver. |
+| `0x0E` | IST8310 | `se100.c` probes the chip and uses Zephyr's IST8310 sensor driver. |
+
+The overlay also enables UART2 on GPIO16 and GPIO17 and attaches Zephyr's
+generic NMEA GNSS driver. UART0 continues to carry the USB serial console.
 
 The two [local bindings](../app/dts/bindings/sensor/) describe the LTR559 and
 LSM6DS3TR-C as I²C devices. `I2C_DT_SPEC_GET()` uses the generated devicetree
@@ -158,22 +165,26 @@ sequence.
    RAM, and selects a 10×16 font. The screen fits four text rows. The first
    row is a title, and the other three rows hold the readings.
 2. The app waits until at least 100 ms after boot before accessing the LTR559.
-   It configures that sensor and the LSM6DS3TR-C, checks that the Zephyr BME280
-   device is ready, then waits another 250 ms for the first conversions.
-3. On each refresh, `read_page()` reads the sensor for the active page and
-   writes up to three text strings. The frame counter selects which page is
-   active. Eight refreshes at 500 ms give each page about four seconds.
+   It configures that sensor and the LSM6DS3TR-C, checks the BME280, and calls
+   `se100_init()` to detect and initialize the compass. The first conversions
+   get another 250 ms to complete.
+3. Every 500 ms, the main loop checks the GPS stream and draws the menu or
+   formats readings for the active page. `struct navigation` remembers each
+   group's page and the unit choices for the Environment pages.
 4. `draw_screen()` clears the buffer in RAM, draws the title and values, and
    inverts the title row so it stands out. `cfb_framebuffer_finalize()` sends
    the complete bitmap to the OLED over I²C.
-5. The main thread waits for a Bonnet press or the next refresh deadline. It
-   starts the next refresh where it left off, cycling through
-   Environment, Light & prox, Accel, and Gyro before returning to Environment.
+5. The main thread waits for a Bonnet press or the next refresh deadline.
+   Waiting for the deadline keeps the reading current without advancing the page.
 
 The code reads temperature, humidity, and pressure from one BME280 sample via
 `sensor_sample_fetch()` followed by `sensor_channel_get()` for each channel.
-Zephyr reports pressure in kPa, so `read_weather()` multiplies it by 10 to
-display hPa.
+Zephyr reports pressure in kPa. `read_weather()` converts it to pascals to
+format the Environment page or pass it to `format_altitude()`. The altitude
+formula uses the ratio of measured pressure to the sea-level pressure from
+`prj.conf`. It estimates meters, which the app can also display in feet.
+See the [altitude reference instructions](../app/README.md#altitude-reference)
+for how to set a local reference.
 
 [`stick_sensors.c`](../app/src/stick_sensors.c) configures the other two chips
 and decodes their data registers. The LTR559 combines two light channel counts
@@ -183,23 +194,27 @@ X/Y/Z first and acceleration X/Y/Z second. The helper converts them to degrees
 per second and g. [`stick_sensors.h`](../app/src/stick_sensors.h) defines the
 structures and functions that pass these readings to `main.c`.
 
+[`se100.c`](../app/src/se100.c) stores each GNSS update with its receive time.
+`se100_poll_gps()` checks for fresh data and tries the next baud rate when the
+stream is unavailable. The GPS pages distinguish a missing stream from a
+receiver that is sending data while acquiring a fix. The compass pages read
+the active magnetometer through Zephyr's sensor API and show the field or
+an approximate heading from the horizontal components.
+
 ### How a control press reaches the screen
 
 Zephyr's `gpio-keys` driver waits for the switch to settle and emits an input
 event on each press or release. `bonnet_input_cb()` listens to the Bonnet
-device and queues press events for the main thread. Releases leave the screen
-alone. The main thread wakes when a press arrives, logs its name, and calls
-`draw_screen()` with the control message. One thread owns the framebuffer and
-the OLED, so a sensor refresh and a button callback cannot draw at the same time.
-
-The sensor loop keeps sampling while the control message is visible. It skips
-drawing the sensor page for about two seconds after a press. A new press shows
-the latest message and resets the timer. At the next refresh after the timer
-expires, the app draws the current sensor page again.
+device and queues press events for the main thread. `navigate()` handles B to
+open the menu and A to go back or close it. In the menu, Up and Down move the
+highlight and Center selects. The inversion option toggles the framebuffer
+setting and redraws the menu. On data screens, Left and Right change pages,
+and Up and Down change units on Environment pages. Input updates appear on
+the next draw, which the main thread performs immediately after a change.
 
 ### Reading errors and serial output
 
-The first refresh of each page logs its readings if the read succeeds. The
+The app logs readings after a page or unit change, then every four seconds. The
 serial output remains available if OLED initialization fails. A sensor that
 fails initialization shows `Sensor error` on its page until reboot. A failed
 sample or OLED write can retry on the next relevant refresh. The app logs an
