@@ -2,8 +2,9 @@
 
 This Zephyr 4.2 application reads the Pimoroni PIM745 Multi-Sensor Stick and
 displays its measurements on the Adafruit 128×64 OLED Bonnet. It changes pages
-every four seconds and updates the active page twice per second. The Bonnet
-buttons and joystick can stay disconnected.
+every four seconds and updates the active page twice per second. A button press
+or joystick move shows its name for about two seconds, then the readings
+reappear. Another press replaces the message and restarts the two seconds.
 
 See [Code Flow](../Documentation/Code_Flow.md) for a walkthrough of the scripts,
 the build, and the firmware's main loop.
@@ -32,6 +33,24 @@ The [board overlay](boards/esp32_devkitc_esp32_procpu.overlay) sets the OLED
 to SSD1306 at `0x3C`, the BME280 to `0x76`, the LTR559 to `0x23`, and the
 LSM6DS3TR-C to `0x6A`.
 
+The Bonnet control wires use these assignments from the project wiring notes.
+The physical pin numbers refer to the Bonnet's Raspberry Pi header. Each
+control grounds its input when pressed. Zephyr enables the ESP32 pull-ups and
+debounces the switches for 30 ms. The controls share the same ground as the OLED.
+
+| Control | Bonnet physical pin | ESP32 pin | OLED message |
+| --- | --- | --- | --- |
+| Button A | 29 | GPIO25 | A Button Pressed |
+| Button B | 31 | GPIO26 | B Button Pressed |
+| Joystick up | 11 | GPIO27 | Joystick Up |
+| Joystick down | 15 | GPIO32 | Joystick Down |
+| Joystick left | 13 | GPIO33 | Joystick Left |
+| Joystick right | 16 | GPIO18 | Joystick Right |
+| Joystick center press | 7 | GPIO19 | Joystick Center |
+
+If you used different ESP32 pins, change the `gpios` entries in the board overlay
+before flashing. [Adafruit Bonnet control guide](https://learn.adafruit.com/adafruit-128x64-oled-bonnet-for-raspberry-pi/usage)
+
 ## Build and flash
 
 Connect the ESP32 over USB and close any serial monitor. Run the flash script
@@ -52,10 +71,11 @@ picocom --baud 115200 --flow n /dev/ttyUSB0
 ```
 
 The OLED should start on Environment and cycle through all four pages. Cover
-the light sensor and tilt the Stick to see the values change. The serial
-console logs each page's readings as it appears, including when the OLED
-fails to initialize. If the OLED is blank or a page shows `Sensor error`,
-check the console and the shared SDA, SCL, ground, and power connections.
+the light sensor and tilt the Stick to see the values change. Press A and B,
+move the joystick in each direction, and press its center to check the seven
+messages. The serial console logs the readings and control presses, including
+when the OLED fails to initialize. If the OLED is blank or a page shows `Sensor
+error`, check the console and the shared SDA, SCL, ground, and power connections.
 
 Hardware references include the [Adafruit Bonnet guide](https://learn.adafruit.com/adafruit-128x64-oled-bonnet-for-raspberry-pi/usage)
 and [Pimoroni's Stick specifications](https://shop.pimoroni.com/products/multi-sensor-stick).

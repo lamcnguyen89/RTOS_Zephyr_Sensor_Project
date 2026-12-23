@@ -2,8 +2,8 @@
 
 The computer builds the firmware and uploads it over USB. The ESP32 then runs
 Zephyr, reads the Pimoroni Multi-Sensor Stick over I²C, and draws the current
-readings on the Adafruit OLED Bonnet. The Bonnet's buttons and joystick can
-stay disconnected because the firmware advances the pages on a timer.
+readings on the Adafruit OLED Bonnet. The firmware advances the sensor pages
+on a timer and briefly shows a message when a Bonnet control is pressed.
 
 ```mermaid
 flowchart LR
@@ -18,6 +18,10 @@ flowchart LR
     Read --> Draw["Format readings and update the OLED"]
     Draw --> Wait["Wait for the next refresh"]
     Wait --> Read
+    Controls["Bonnet buttons and joystick"] --> Event["Queue a debounced press"]
+    Event --> Wait
+    Wait --> Message["Show the control message"]
+    Message --> Wait
 ```
 
 ## Set up the computer once
@@ -139,6 +143,11 @@ information to get the bus and address for each chip. `DEVICE_DT_GET()` gives
 `main.c` handles for the Zephyr-managed OLED and BME280. The readiness checks
 tell the app whether a handle can be used after driver initialization.
 
+The overlay also defines a `bonnet-buttons` GPIO keys device. The two buttons
+and five joystick switches have their own GPIO pins. Each uses an internal
+pull-up and reads as pressed when the switch pulls its pin low. The
+[app wiring table](../app/README.md#wiring) lists the Bonnet and ESP32 pins.
+
 ## What happens after the ESP32 resets
 
 Zephyr starts its kernel and initializes its drivers. It then calls
@@ -154,11 +163,11 @@ sequence.
 3. On each refresh, `read_page()` reads the sensor for the active page and
    writes up to three text strings. The frame counter selects which page is
    active. Eight refreshes at 500 ms give each page about four seconds.
-4. `draw_page()` clears the buffer in RAM, draws the title and values, and
+4. `draw_screen()` clears the buffer in RAM, draws the title and values, and
    inverts the title row so it stands out. `cfb_framebuffer_finalize()` sends
    the complete bitmap to the OLED over I²C.
-5. The main thread sleeps until the refresh deadline so other Zephyr work can
-   run. It starts the next refresh where it left off, cycling through
+5. The main thread waits for a Bonnet press or the next refresh deadline. It
+   starts the next refresh where it left off, cycling through
    Environment, Light & prox, Accel, and Gyro before returning to Environment.
 
 The code reads temperature, humidity, and pressure from one BME280 sample via
@@ -174,6 +183,20 @@ X/Y/Z first and acceleration X/Y/Z second. The helper converts them to degrees
 per second and g. [`stick_sensors.h`](../app/src/stick_sensors.h) defines the
 structures and functions that pass these readings to `main.c`.
 
+### How a control press reaches the screen
+
+Zephyr's `gpio-keys` driver waits for the switch to settle and emits an input
+event on each press or release. `bonnet_input_cb()` listens to the Bonnet
+device and queues press events for the main thread. Releases leave the screen
+alone. The main thread wakes when a press arrives, logs its name, and calls
+`draw_screen()` with the control message. One thread owns the framebuffer and
+the OLED, so a sensor refresh and a button callback cannot draw at the same time.
+
+The sensor loop keeps sampling while the control message is visible. It skips
+drawing the sensor page for about two seconds after a press. A new press shows
+the latest message and resets the timer. At the next refresh after the timer
+expires, the app draws the current sensor page again.
+
 ### Reading errors and serial output
 
 The first refresh of each page logs its readings if the read succeeds. The
@@ -186,5 +209,5 @@ or `Saturated` when the chip reports unusable measurements.
 
 To follow a reading through the code, start with `main()` and `read_page()` in
 `main.c`. For light or motion, follow the call into `stick_sensors.c` to see
-which bytes come from the chip. Then return to `draw_page()` to see how the
+which bytes come from the chip. Then return to `draw_screen()` to see how the
 string for that reading reaches the OLED.

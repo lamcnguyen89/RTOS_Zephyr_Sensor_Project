@@ -1,9 +1,10 @@
-/* Application entry point. Read one group of sensors at a time, format its
- * values as text, and show that text on the OLED and serial console.
+/* Application entry point. Show sensor readings and Bonnet control presses
+ * on the OLED and serial console.
  */
 #include <errno.h>
 #include <zephyr/display/cfb.h>
 #include <zephyr/drivers/sensor.h>
+#include <zephyr/input/input.h>
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
 #include <zephyr/sys/printk.h>
@@ -21,6 +22,7 @@ LOG_MODULE_REGISTER(sensor_display, LOG_LEVEL_INF);
 #define SCREEN_WIDTH 128
 #define REFRESH_MS 500
 #define FRAMES_PER_PAGE 8
+#define INPUT_MESSAGE_MS 2000
 
 /* Get handles for devices Zephyr creates from the board overlay. The chosen
  * display points at the OLED, and the weather node uses the BME280 driver.
@@ -48,6 +50,49 @@ static const char *const title[PAGE_COUNT] = {
 
 /* Each value row holds up to 12 characters plus the terminating null byte. */
 typedef char page_rows[3][SCREEN_WIDTH / FONT_WIDTH + 1];
+
+struct bonnet_message {
+	uint16_t key;
+	const char *rows[3];
+};
+
+/* The 10-pixel font fits 12 characters on a line. Split longer labels so
+ * the complete message is legible on the 128-pixel screen.
+ */
+static const struct bonnet_message bonnet_messages[] = {
+	{INPUT_KEY_A, {"A Button", "Pressed"}},
+	{INPUT_KEY_B, {"B Button", "Pressed"}},
+	{INPUT_KEY_UP, {"Joystick", "Up"}},
+	{INPUT_KEY_DOWN, {"Joystick", "Down"}},
+	{INPUT_KEY_LEFT, {"Joystick", "Left"}},
+	{INPUT_KEY_RIGHT, {"Joystick", "Right"}},
+	{INPUT_KEY_ENTER, {"Joystick", "Center"}},
+};
+
+K_MSGQ_DEFINE(bonnet_presses, sizeof(const struct bonnet_message *), 8, 1);
+
+static void bonnet_input_cb(struct input_event *event, void *user_data)
+{
+	ARG_UNUSED(user_data);
+
+	/* gpio-keys debounces the switches. Use only press events, and hand
+	 * them to main() so a single thread owns the framebuffer and OLED.
+	 */
+	if (event->type != INPUT_EV_KEY || event->value != 1) {
+		return;
+	}
+	for (size_t i = 0; i < ARRAY_SIZE(bonnet_messages); i++) {
+		if (bonnet_messages[i].key == event->code) {
+			const struct bonnet_message *message = &bonnet_messages[i];
+
+			k_msgq_put(&bonnet_presses, &message, K_NO_WAIT);
+			return;
+		}
+	}
+}
+
+/* Listen to the Bonnet's keys only. The ESP32 BOOT button is a separate device. */
+INPUT_CALLBACK_DEFINE(DEVICE_DT_GET(DT_NODELABEL(bonnet_buttons)), bonnet_input_cb, NULL);
 
 static int init_display(void)
 {
@@ -164,18 +209,29 @@ static int read_page(enum page page, page_rows rows)
 	}
 }
 
-static int draw_page(enum page page, const page_rows rows)
+static void draw_screen(const char *heading, const char *const rows[3], int *previous_error)
 {
 	/* Clear and draw in RAM first. Inverting the title band puts dark text
 	 * on a bright background. Finalize sends the completed frame over I2C.
 	 */
 	cfb_framebuffer_clear(oled, false);
-	cfb_draw_text(oled, title[page], 4, 0);
+	cfb_draw_text(oled, heading, 4, 0);
 	cfb_invert_area(oled, 0, 0, SCREEN_WIDTH, FONT_HEIGHT);
 	for (size_t i = 0; i < 3; i++) {
-		cfb_draw_text(oled, rows[i], 4, (i + 1) * FONT_HEIGHT);
+		if (rows[i] != NULL) {
+			cfb_draw_text(oled, rows[i], 4, (i + 1) * FONT_HEIGHT);
+		}
 	}
-	return cfb_framebuffer_finalize(oled);
+
+	/* Track OLED write errors separately so a failed draw does not stop
+	 * sensor reads or prevent the next screen update from trying again.
+	 */
+	int ret = cfb_framebuffer_finalize(oled);
+
+	if (ret < 0 && ret != *previous_error) {
+		LOG_ERR("OLED write failed (%d)", ret);
+	}
+	*previous_error = ret;
 }
 
 int main(void)
@@ -185,6 +241,9 @@ int main(void)
 	if (display_status < 0) {
 		LOG_ERR("OLED at 0x3c unavailable (%d). Readings will appear on serial.",
 			display_status);
+	}
+	if (!device_is_ready(DEVICE_DT_GET(DT_NODELABEL(bonnet_buttons)))) {
+		LOG_ERR("Bonnet GPIO keys unavailable");
 	}
 
 	/* Wait until 100 ms after boot so the LTR559 has time to power up.
@@ -202,6 +261,7 @@ int main(void)
 	};
 	int previous_error[PAGE_COUNT] = {0};
 	int previous_display_error = 0;
+	int64_t show_input_until = 0;
 
 	/* Let the first optical and motion conversions finish. */
 	k_msleep(250);
@@ -241,16 +301,27 @@ int main(void)
 		}
 		previous_error[page] = ret;
 
-		if (display_status == 0) {
-			/* A write failure is separate from a sensor error. Keep the
-			 * loop running so the next frame can retry the write.
-			 */
-			ret = draw_page(page, rows);
-			if (ret < 0 && ret != previous_display_error) {
-				LOG_ERR("OLED write failed (%d)", ret);
-			}
-			previous_display_error = ret;
+		/* Sampling and the page timer keep running while the input
+		 * message has the screen. The next refresh restores the readings.
+		 */
+		if (display_status == 0 && k_uptime_get() >= show_input_until) {
+			const char *lines[] = {rows[0], rows[1], rows[2]};
+
+			draw_screen(title[page], lines, &previous_display_error);
 		}
-		k_sleep(K_TIMEOUT_ABS_MS(next_refresh));
+
+		/* Wait for input or the refresh deadline, whichever comes first.
+		 * A new press replaces the message and starts its hold time again.
+		 */
+		const struct bonnet_message *message;
+
+		while (k_uptime_get() < next_refresh &&
+		       k_msgq_get(&bonnet_presses, &message, K_TIMEOUT_ABS_MS(next_refresh)) == 0) {
+			LOG_INF("%s %s", message->rows[0], message->rows[1]);
+			if (display_status == 0) {
+				draw_screen("Bonnet input", message->rows, &previous_display_error);
+				show_input_until = k_uptime_get() + INPUT_MESSAGE_MS;
+			}
+		}
 	}
 }

@@ -1,8 +1,56 @@
-/* This overlay adds the external I2C devices to Zephyr's DevKitC board tree. */
+#include <zephyr/dt-bindings/gpio/gpio.h>
+#include <zephyr/dt-bindings/input/input-event-codes.h>
+
+/* Add the Bonnet controls and external I2C devices to the DevKitC board tree. */
 / {
 	chosen {
 		/* DT_CHOSEN(zephyr_display) in main.c resolves to this OLED node. */
 		zephyr,display = &oled;
+	};
+
+	/* Each switch connects its signal to ground when pressed. The pull-up
+	 * holds the pin high at rest, and active-low marks the low state as a press.
+	 * These GPIO assignments match the wiring table in the project notes.
+	 */
+	bonnet_buttons: bonnet-buttons {
+		compatible = "gpio-keys";
+		debounce-interval-ms = <30>;
+
+		button-a {
+			gpios = <&gpio0 25 (GPIO_PULL_UP | GPIO_ACTIVE_LOW)>;
+			zephyr,code = <INPUT_KEY_A>;
+		};
+
+		button-b {
+			gpios = <&gpio0 26 (GPIO_PULL_UP | GPIO_ACTIVE_LOW)>;
+			zephyr,code = <INPUT_KEY_B>;
+		};
+
+		joystick-up {
+			gpios = <&gpio0 27 (GPIO_PULL_UP | GPIO_ACTIVE_LOW)>;
+			zephyr,code = <INPUT_KEY_UP>;
+		};
+
+		/* GPIO32 and GPIO33 are lines 0 and 1 of the second ESP32 port. */
+		joystick-down {
+			gpios = <&gpio1 0 (GPIO_PULL_UP | GPIO_ACTIVE_LOW)>;
+			zephyr,code = <INPUT_KEY_DOWN>;
+		};
+
+		joystick-left {
+			gpios = <&gpio1 1 (GPIO_PULL_UP | GPIO_ACTIVE_LOW)>;
+			zephyr,code = <INPUT_KEY_LEFT>;
+		};
+
+		joystick-right {
+			gpios = <&gpio0 18 (GPIO_PULL_UP | GPIO_ACTIVE_LOW)>;
+			zephyr,code = <INPUT_KEY_RIGHT>;
+		};
+
+		joystick-center {
+			gpios = <&gpio0 19 (GPIO_PULL_UP | GPIO_ACTIVE_LOW)>;
+			zephyr,code = <INPUT_KEY_ENTER>;
+		};
 	};
 };
 
