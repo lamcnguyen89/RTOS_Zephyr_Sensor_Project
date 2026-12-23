@@ -111,16 +111,16 @@ before flashing. [Adafruit Bonnet control guide](https://learn.adafruit.com/adaf
 
 ### SE100
 
-The SE100 uses UART2 for GPS and the shared I²C bus for the compass. Signal
-directions in the table are from the SE100's side of its original cable. Verify
-the labels on your cable, especially if it has a Pixhawk adapter.
+The SE100 uses UART2 for GPS and the shared I²C bus for the compass. Connect
+each device’s UART transmit pin to the other device’s receive pin. Wire colors
+refer to the original SE100 cable. Verify the signals if you use an adapter.
 
 | SE100 signal | Original wire | ESP32 connection |
 | --- | --- | --- |
 | VCC | Red | 5 V supply |
 | GND | Black | Common GND |
-| GPS TX | Orange | GPIO16 (UART2 RX) |
-| GPS RX | White | GPIO17 (UART2 TX), optional for NMEA reception |
+| GPS TX (transmit) | Orange | **GPIO16 / RX2** (receive) |
+| GPS RX (receive) | White | **GPIO17 / TX2** (transmit), optional for this app |
 | Compass SDA | Yellow | GPIO21 (shared SDA) |
 | Compass SCL | Green | GPIO22 (shared SCL) |
 
