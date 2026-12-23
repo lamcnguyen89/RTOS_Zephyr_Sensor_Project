@@ -1,0 +1,51 @@
+/* This overlay adds the external I2C devices to Zephyr's DevKitC board tree. */
+/ {
+	chosen {
+		/* DT_CHOSEN(zephyr_display) in main.c resolves to this OLED node. */
+		zephyr,display = &oled;
+	};
+};
+
+/* DevKitC sets I2C0 to 100 kHz on GPIO21 (SDA) and GPIO22 (SCL).
+ * Every child uses those same wires and responds to its own 7-bit address.
+ */
+&i2c0 {
+	oled: oled@3c {
+		/* Use Zephyr's SSD1306 driver for the 128 by 64 Bonnet panel. */
+		compatible = "solomon,ssd1306fb";
+		reg = <0x3c>;
+		width = <128>;
+		height = <64>;
+		/* Map the frame to the panel from the first column and row. */
+		segment-offset = <0>;
+		page-offset = <0>;
+		display-offset = <0>;
+		/* The register stores the row count minus one. Remapping selects
+		 * the segment direction and COM scan direction for the Bonnet.
+		 */
+		multiplex-ratio = <63>;
+		segment-remap;
+		com-invdir;
+		/* Panel precharge timing used by the SSD1306 driver at startup. */
+		prechargep = <0xf1>;
+	};
+
+	weather: bme280@76 {
+		/* main.c reaches Zephyr's BME280 driver through the weather label. */
+		compatible = "bosch,bme280";
+		reg = <0x76>;
+	};
+
+	/* The local bindings describe these devices as I2C children.
+	 * stick_sensors.c reads their addresses using the node labels.
+	 */
+	light_sensor: ltr559@23 {
+		compatible = "liteon,ltr559";
+		reg = <0x23>;
+	};
+
+	motion_sensor: lsm6ds3tr-c@6a {
+		compatible = "st,lsm6ds3tr-c";
+		reg = <0x6a>;
+	};
+};

@@ -10,20 +10,20 @@ The ESP-WROOM-32 module integrates Wi-Fi and Bluetooth with fewer than 10 extern
 
 ## Technical Specifications
 
-| Specification | Details |
-| --- | --- |
-| Microcontroller | ESP-WROOM-32 module |
-| USB-to-serial chip | CP2102-GMR |
-| Operating voltage | 5 V DC |
-| Operating current | 80 mA average |
-| Minimum supply current | 500 mA |
-| Operating temperature | −40 °C to +85 °C |
-| Wi-Fi modes | Station / SoftAP / SoftAP + Station / P2P |
-| Wi-Fi protocols | 802.11 b/g/n/e/i (802.11n: up to 150 Mbps) |
-| Wi-Fi frequency range | 2.4–2.5 GHz |
-| Bluetooth protocols | Bluetooth v4.2 BR/EDR and BLE |
-| Dimensions | 55 × 26 × 13 mm |
-| Weight | 9.3 g |
+| Specification          | Details                                    |
+| ---------------------- | ------------------------------------------ |
+| Microcontroller        | ESP-WROOM-32 module                        |
+| USB-to-serial chip     | CP2102-GMR                                 |
+| Operating voltage      | 5 V DC                                     |
+| Operating current      | 80 mA average                              |
+| Minimum supply current | 500 mA                                     |
+| Operating temperature  | −40 °C to +85 °C                           |
+| Wi-Fi modes            | Station / SoftAP / SoftAP + Station / P2P  |
+| Wi-Fi protocols        | 802.11 b/g/n/e/i (802.11n: up to 150 Mbps) |
+| Wi-Fi frequency range  | 2.4–2.5 GHz                                |
+| Bluetooth protocols    | Bluetooth v4.2 BR/EDR and BLE              |
+| Dimensions             | 55 × 26 × 13 mm                            |
+| Weight                 | 9.3 g                                      |
 
 ## Board Components and Interfaces
 
