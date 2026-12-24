@@ -81,12 +81,39 @@ requires a current GPS fix with HDOP of 5.0 or better.
   start clears the totals. Trip data is stored in RAM for the current power
   session.
 - Use **Left / Right** to cycle through Trip, Tilt-compensated Compass, Return
-  to Start Arrow, and Walking Distance During GPS Gaps. The last three pages
+  to Start Arrow, and Walking Distance During GPS Gaps. The last two pages
   are placeholders. Tracking continues while you use other pages or the menu.
 
 **Trip GPS Gap** means the GPS signal or fix quality dropped. Elapsed time
 keeps counting, and distance and moving time resume once there are consecutive
 usable GPS updates.
+
+### Tilt-compensated compass
+
+From **Sensor Fusion → Trip**, press **Right** once to open **Tilt Compass**.
+Enable **Motion** and **Compass** in Settings. The page shows heading in degrees
+and a cardinal direction. It applies the saved magnetic declination from
+**GPS/Compass → Compass → Declination** and labels the heading **True** when a
+nonzero correction is set.
+
+1. Secure the SE100 and the motion sensor to the same assembly so they tilt
+   together. The default assumes the two sensors' X, Y, and Z axes point in the
+   same directions, with +X forward and +Z up when the assembly is flat. For
+   other axis-aligned mountings, adjust `compass-accel-axes` in the
+   [board overlay](app/boards/esp32_devkitc_esp32_procpu.overlay) and rebuild.
+   Each entry selects the accelerometer axis for the corresponding SE100 X,
+   Y, or Z axis. For example, `<2 (-1) 3>` maps them to +Y, −X, and +Z.
+2. Press **Center** on **Tilt Compass**. Slowly turn the assembled unit through
+   yaw, pitch, and roll for 30 seconds. **Cal saved** confirms that the
+   three-axis calibration was stored in `/prefs/settings.bin`. **Try again**
+   means the samples need more coverage. Press **A** to cancel.
+3. After calibration, aim at a fixed direction and tilt the unit slowly to
+   check that the heading stays close. **Hold steady** appears when the unit
+   detects fast rotation or acceleration outside its gravity check. **Too
+   steep** means the forward axis is nearly vertical.
+
+The heading uses gravity from the accelerometer to remove the vertical
+component of the magnetic field. [NXP tilt-compensated compass application note](https://www.nxp.com/docs/en/application-note/AN4248.pdf)
 
 ## GPS and compass pages
 

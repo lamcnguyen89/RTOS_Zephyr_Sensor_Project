@@ -36,7 +36,24 @@ LOG_MODULE_REGISTER(sensor_display, LOG_LEVEL_INF);
 #define MPS2_PER_G 9.80665
 #define RAD_PER_DEG 0.017453292519943295
 #define COMPASS_CAL_MS 20000
+#define TILT_COMPASS_CAL_MS 30000
 #define COMPASS_CAL_SAMPLE_MS 150
+#define TILT_MAX_GYRO_DPS 45.0
+
+#define COMPASS_ACCEL_AXES_NODE DT_PATH(zephyr_user)
+#define ACCEL_AXIS(index) ((int32_t)DT_PROP_BY_IDX(COMPASS_ACCEL_AXES_NODE, compass_accel_axes, index))
+#define AXIS_NUMBER(axis) ((axis) < 0 ? -(axis) : (axis))
+#define ACCEL_X AXIS_NUMBER(ACCEL_AXIS(0))
+#define ACCEL_Y AXIS_NUMBER(ACCEL_AXIS(1))
+#define ACCEL_Z AXIS_NUMBER(ACCEL_AXIS(2))
+
+BUILD_ASSERT(DT_PROP_LEN(COMPASS_ACCEL_AXES_NODE, compass_accel_axes) == 3 &&
+	     ACCEL_X >= 1 && ACCEL_X <= 3 && ACCEL_Y >= 1 && ACCEL_Y <= 3 &&
+	     ACCEL_Z >= 1 && ACCEL_Z <= 3 && ACCEL_X != ACCEL_Y &&
+	     ACCEL_X != ACCEL_Z && ACCEL_Y != ACCEL_Z,
+	     "Map each of the accelerometer axes to one compass axis");
+
+static const int accel_axes[3] = {ACCEL_AXIS(0), ACCEL_AXIS(1), ACCEL_AXIS(2)};
 
 /* Get handles for devices Zephyr creates from the board overlay. The chosen
  * display points at the OLED, and the weather node uses the BME280 driver.
@@ -186,11 +203,18 @@ struct navigation {
 	int declination_magnitude;
 };
 
+enum compass_cal_kind {
+	LEVEL_CAL,
+	TILT_CAL,
+	COMPASS_CAL_KIND_COUNT,
+};
+
 static struct {
 	int64_t deadline;
 	size_t count;
-	float samples[COMPASS_CAL_MS / COMPASS_CAL_SAMPLE_MS + 1][2];
-	const char *result;
+	enum compass_cal_kind kind;
+	float samples[TILT_COMPASS_CAL_MS / COMPASS_CAL_SAMPLE_MS + 1][3];
+	const char *result[COMPASS_CAL_KIND_COUNT];
 } compass_cal;
 
 K_MSGQ_DEFINE(bonnet_presses, sizeof(uint16_t), 8, __alignof__(uint16_t));
@@ -619,18 +643,33 @@ static bool finish_compass_calibration(struct compass_calibration *calibration)
 	return true;
 }
 
-static int read_compass_calibration(struct app_preferences *preferences, page_rows rows)
+static void start_compass_calibration(enum compass_cal_kind kind)
 {
+	compass_cal.kind = kind;
+	compass_cal.count = 0;
+	compass_cal.deadline = k_uptime_get() + (kind == TILT_CAL ? TILT_COMPASS_CAL_MS : COMPASS_CAL_MS);
+}
+
+static int read_compass_calibration(struct app_preferences *preferences, enum compass_cal_kind kind,
+				    page_rows rows)
+{
+	bool tilt = kind == TILT_CAL;
+	const char **result = &compass_cal.result[kind];
+
 	if (compass_cal.deadline != 0) {
 		int64_t remaining = compass_cal.deadline - k_uptime_get();
 
 		if (remaining <= 0) {
 			compass_cal.deadline = 0;
-			compass_cal.result = "Try again";
-			if (finish_compass_calibration(&preferences->compass)) {
+			*result = "Try again";
+			bool calibrated = tilt ? tilt_compass_calibrate(compass_cal.samples,
+						compass_cal.count, &preferences->tilt_compass) :
+						finish_compass_calibration(&preferences->compass);
+
+			if (calibrated) {
 				int ret = app_settings_save(preferences);
 
-				compass_cal.result = ret == 0 ? "Cal saved" : "Cal RAM only";
+				*result = ret == 0 ? "Cal saved" : "Cal RAM only";
 				if (ret < 0) {
 					LOG_ERR("Compass calibration save failed (%d)", ret);
 				}
@@ -640,23 +679,24 @@ static int read_compass_calibration(struct app_preferences *preferences, page_ro
 			int ret = se100_read_compass(field);
 
 			if (ret == -ENODEV) {
-				compass_cal.result = "No compass";
+				*result = "No compass";
 				compass_cal.deadline = 0;
 			} else {
 				if (ret == 0 && compass_cal.count < ARRAY_SIZE(compass_cal.samples)) {
-					compass_cal.samples[compass_cal.count][0] = field[0];
-					compass_cal.samples[compass_cal.count][1] = field[1];
+					for (size_t axis = 0; axis < ARRAY_SIZE(field); axis++) {
+						compass_cal.samples[compass_cal.count][axis] = field[axis];
+					}
 					compass_cal.count++;
 				}
-				snprintk(rows[0], sizeof(rows[0]), "Keep level");
-				snprintk(rows[1], sizeof(rows[1]), "Turn 360 deg");
+				snprintk(rows[0], sizeof(rows[0]), "%s", tilt ? "Tilt Cal" : "Keep level");
+				snprintk(rows[1], sizeof(rows[1]), "%s", tilt ? "Rotate 3 axes" : "Turn 360 deg");
 				snprintk(rows[2], sizeof(rows[2]), "%2us A:Stop",
 					 (unsigned int)((remaining + 999) / 1000));
 				return 0;
 			}
 		}
 	}
-	snprintk(rows[0], sizeof(rows[0]), "%s", compass_cal.result ? compass_cal.result : "Level turn");
+	snprintk(rows[0], sizeof(rows[0]), "%s", *result ? *result : "Level turn");
 	snprintk(rows[1], sizeof(rows[1]), "Center:start");
 	return 0;
 }
@@ -680,11 +720,33 @@ static void format_declination(const struct navigation *nav, int saved_minutes, 
 	}
 }
 
+static double compass_degrees(double magnetic_radians, int16_t declination_minutes)
+{
+	/* East declination is positive. Wrap the result after applying it. */
+	double degrees = magnetic_radians / RAD_PER_DEG + declination_minutes / 60.0;
+
+	if (degrees < 0) {
+		degrees += 360;
+	}
+	if (degrees >= 360) {
+		degrees -= 360;
+	}
+	return degrees;
+}
+
+static const char *compass_direction(double degrees)
+{
+	static const char *const directions[] = {"N", "NE", "E", "SE", "S", "SW", "W", "NW"};
+	unsigned int sector = (unsigned int)((degrees + 22.5) / 45.0);
+
+	return directions[sector % ARRAY_SIZE(directions)];
+}
+
 static int read_compass(enum page page, unsigned int unit, struct app_preferences *preferences,
 			page_rows rows, const char **large_direction)
 {
 	if (page == COMPASS && unit == COMPASS_CALIBRATE) {
-		return read_compass_calibration(preferences, rows);
+		return read_compass_calibration(preferences, LEVEL_CAL, rows);
 	}
 	double field[3];
 	int ret = se100_read_compass(field);
@@ -716,26 +778,15 @@ static int read_compass(enum page page, unsigned int unit, struct app_preference
 	if (field[0] == 0 && field[1] == 0) {
 		snprintk(rows[0], sizeof(rows[0]), "No heading");
 	} else {
-		/* Add east declination, or subtract west declination, to get true heading. */
-		double angle = atan2(field[1], field[0]) / RAD_PER_DEG +
-			       preferences->declination_minutes / 60.0;
+		double angle = compass_degrees(atan2(field[1], field[0]),
+					       preferences->declination_minutes);
 		bool corrected = preferences->declination_minutes != 0;
-
-		if (angle < 0) {
-			angle += 360;
-		}
-		if (angle >= 360) {
-			angle -= 360;
-		}
 
 		if (unit == COMPASS_RADIANS) {
 			snprintk(rows[0], sizeof(rows[0]), "%s %.2f rad", corrected ? "T" : "Mag",
 				 angle * RAD_PER_DEG);
 		} else if (unit == COMPASS_DIRECTION) {
-			static const char *const directions[] = {"N", "NE", "E", "SE", "S", "SW", "W", "NW"};
-			unsigned int sector = (unsigned int)((angle + 22.5) / 45.0);
-
-			*large_direction = directions[sector % ARRAY_SIZE(directions)];
+			*large_direction = compass_direction(angle);
 			snprintk(rows[0], sizeof(rows[0]), "%s", *large_direction);
 		} else {
 			unsigned int heading = (unsigned int)(angle + 0.5) % 360;
@@ -819,20 +870,97 @@ static const char *format_trip(bool gps_disabled, page_rows rows)
 	return ready ? "Trip Stopped" : "Trip Wait GPS";
 }
 
-static const char *format_fusion_tool(enum fusion_tool tool, const struct app_preferences *settings,
-				      page_rows rows)
+static void format_tilt_compass(struct app_preferences *settings, int motion_status, page_rows rows)
+{
+	if (sensor_disabled(settings, APP_SENSOR_MOTION) ||
+	    sensor_disabled(settings, APP_SENSOR_COMPASS)) {
+		snprintk(rows[0], sizeof(rows[0]), "%s",
+			 sensor_disabled(settings, APP_SENSOR_MOTION) ? "Motion Off" : "Compass Off");
+		return;
+	}
+	if (compass_cal.deadline != 0) {
+		read_compass_calibration(settings, TILT_CAL, rows);
+		return;
+	}
+
+	struct motion_reading motion;
+
+	if (motion_status < 0 || lsm6ds3tr_read(&motion) < 0) {
+		snprintk(rows[0], sizeof(rows[0]), "No motion data");
+		return;
+	}
+	double accel[3];
+	double rotation_squared = 0;
+
+	for (size_t axis = 0; axis < ARRAY_SIZE(accel); axis++) {
+		int source = accel_axes[axis];
+
+		accel[axis] = (source < 0 ? -1 : 1) * motion.accel_g[AXIS_NUMBER(source) - 1];
+		rotation_squared += motion.gyro_dps[axis] * motion.gyro_dps[axis];
+	}
+	if (rotation_squared > TILT_MAX_GYRO_DPS * TILT_MAX_GYRO_DPS) {
+		snprintk(rows[0], sizeof(rows[0]), "Hold steady");
+		return;
+	}
+
+	double field[3];
+	int ret = se100_read_compass(field);
+
+	if (ret < 0) {
+		const char *message = "Compass error";
+
+		if (ret == -ENODEV) {
+			message = "No compass";
+		} else if (ret == -ERANGE) {
+			message = "Saturated";
+		}
+		snprintk(rows[0], sizeof(rows[0]), "%s", message);
+		return;
+	}
+
+	double angle;
+
+	ret = tilt_compass_heading(accel, field, &settings->tilt_compass, &angle);
+	if (ret == 0) {
+		double degrees = compass_degrees(angle, settings->declination_minutes);
+		unsigned int heading = (unsigned int)(degrees + 0.5) % 360;
+
+		snprintk(rows[0], sizeof(rows[0]), "%s %03u deg",
+			 settings->declination_minutes != 0 ? "True" : "Mag", heading);
+		snprintk(rows[1], sizeof(rows[1]), "%s%s", compass_direction(degrees),
+			 tilt_compass_calibrated(&settings->tilt_compass) ? "" : " Uncal");
+	} else {
+		const char *message = "No heading";
+
+		if (ret == -ERANGE) {
+			message = "Too steep";
+		} else if (ret == -EAGAIN) {
+			message = "Hold steady";
+		}
+		snprintk(rows[0], sizeof(rows[0]), "%s", message);
+	}
+	const char *result = compass_cal.result[TILT_CAL];
+
+	snprintk(rows[2], sizeof(rows[2]), "%s", result ? result : "Center Cal");
+}
+
+static const char *format_fusion_tool(enum fusion_tool tool, struct app_preferences *settings,
+				      int motion_status, page_rows rows)
 {
 	static const struct {
 		const char *heading;
 		const char *detail;
 	} placeholders[FUSION_TOOL_COUNT] = {
-		[FUSION_TILT_COMPASS] = {"Tilt-comp.", "Compass"},
 		[FUSION_RETURN_TO_START] = {"Return to", "Start arrow"},
 		[FUSION_WALKING_DISTANCE] = {"Walking Dist", "GPS gaps"},
 	};
 
 	if (tool == FUSION_TRIP) {
 		return format_trip(sensor_disabled(settings, APP_SENSOR_GPS), rows);
+	}
+	if (tool == FUSION_TILT_COMPASS) {
+		format_tilt_compass(settings, motion_status, rows);
+		return "Tilt Compass";
 	}
 	snprintk(rows[0], sizeof(rows[0]), "%s", placeholders[tool].detail);
 	snprintk(rows[1], sizeof(rows[1]), "Coming soon");
@@ -1092,7 +1220,7 @@ static bool navigate(uint16_t key, struct navigation *nav, struct app_preference
 	if (compass_cal.deadline != 0) {
 		if (key == INPUT_KEY_A) {
 			compass_cal.deadline = 0;
-			compass_cal.result = "Cal canceled";
+			compass_cal.result[compass_cal.kind] = "Cal canceled";
 			return true;
 		}
 		return false;
@@ -1117,7 +1245,8 @@ static bool navigate(uint16_t key, struct navigation *nav, struct app_preference
 			cfb_framebuffer_invert(oled);
 		}
 		se100_set_gps_enabled(!sensor_disabled(settings, APP_SENSOR_GPS));
-		compass_cal.result = NULL;
+		compass_cal.result[LEVEL_CAL] = NULL;
+		compass_cal.result[TILT_CAL] = NULL;
 		*nav = (struct navigation){0};
 		LOG_INF("Settings reset to defaults");
 		return true;
@@ -1211,18 +1340,23 @@ static bool navigate(uint16_t key, struct navigation *nav, struct app_preference
 	}
 	case INPUT_KEY_ENTER:
 		if (fusion_view) {
-			if (nav->fusion_tool != FUSION_TRIP) {
-				return false;
+			if (nav->fusion_tool == FUSION_TRIP) {
+				se100_toggle_trip();
+				return true;
 			}
-			se100_toggle_trip();
-			return true;
+			if (nav->fusion_tool == FUSION_TILT_COMPASS &&
+			    !sensor_disabled(settings, APP_SENSOR_MOTION) &&
+			    !sensor_disabled(settings, APP_SENSOR_COMPASS)) {
+				start_compass_calibration(TILT_CAL);
+				return true;
+			}
+			return false;
 		}
 		if (sensor_disabled(settings, page_sensors[*page])) {
 			return false;
 		}
 		if (*page == COMPASS && preferences->units[COMPASS] == COMPASS_CALIBRATE) {
-			compass_cal.count = 0;
-			compass_cal.deadline = k_uptime_get() + COMPASS_CAL_MS;
+			start_compass_calibration(LEVEL_CAL);
 			return true;
 		}
 		if (*page == COMPASS && preferences->units[COMPASS] == COMPASS_DECLINATION) {
@@ -1323,8 +1457,9 @@ int main(void)
 				snprintk(rows[2], sizeof(rows[2]), "L/R:Timezone");
 			}
 		} else if (preferences->data_view == MENU_SENSOR_FUSION) {
-			heading = format_fusion_tool(nav.fusion_tool, &settings, rows);
-			if (nav.fusion_tool == FUSION_TRIP && k_uptime_get() >= next_log) {
+			heading = format_fusion_tool(nav.fusion_tool, &settings, motion_status, rows);
+			if ((nav.fusion_tool == FUSION_TRIP || nav.fusion_tool == FUSION_TILT_COMPASS) &&
+			    k_uptime_get() >= next_log) {
 				LOG_INF("%s | %s | %s | %s", heading, rows[0], rows[1], rows[2]);
 				next_log = k_uptime_get() + SERIAL_LOG_MS;
 			}

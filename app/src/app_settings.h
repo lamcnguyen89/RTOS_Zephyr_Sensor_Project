@@ -3,6 +3,8 @@
 
 #include <stdint.h>
 
+#include "tilt_compass.h"
+
 /* The page and group numbers are part of the saved settings format. */
 enum page {
 	WEATHER,
@@ -67,6 +69,7 @@ struct app_preferences {
 	struct time_preferences time;
 	int16_t declination_minutes; /* East is positive, West is negative. */
 	uint8_t disabled_sensors;
+	struct tilt_compass_calibration tilt_compass;
 };
 
 int app_settings_load(struct app_preferences *preferences);

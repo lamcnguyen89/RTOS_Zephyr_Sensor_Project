@@ -30,15 +30,19 @@ struct settings_record {
 	uint8_t twelve_hour;
 	uint8_t declination_minutes[2];
 	uint8_t disabled_sensors;
+	uint8_t tilt_offsets[3][4];
+	uint8_t tilt_radii[3][4];
 };
 
 #define SETTINGS_V2_SIZE offsetof(struct settings_record, declination_minutes)
 #define SETTINGS_V3_SIZE offsetof(struct settings_record, disabled_sensors)
+#define SETTINGS_V4_SIZE offsetof(struct settings_record, tilt_offsets)
 
 static const uint8_t file_version_v1[] = {'S', 'D', 'S', 1};
 static const uint8_t file_version_v2[] = {'S', 'D', 'S', 2};
 static const uint8_t file_version_v3[] = {'S', 'D', 'S', 3};
-static const uint8_t file_version[] = {'S', 'D', 'S', 4};
+static const uint8_t file_version_v4[] = {'S', 'D', 'S', 4};
+static const uint8_t file_version[] = {'S', 'D', 'S', 5};
 static const struct app_preferences defaults = {
 	.display = {.data_view = MENU_ENVIRONMENT, .environment_page = WEATHER, .gps_page = GPS_POSITION},
 };
@@ -104,6 +108,10 @@ static struct settings_record encode(const struct app_preferences *preferences)
 		sys_put_le32((uint32_t)preferences->compass.offset[axis], record.base.offsets[axis]);
 		sys_put_le32((uint32_t)preferences->compass.radius[axis], record.base.radii[axis]);
 	}
+	for (size_t axis = 0; axis < 3; axis++) {
+		sys_put_le32((uint32_t)preferences->tilt_compass.offset[axis], record.tilt_offsets[axis]);
+		sys_put_le32((uint32_t)preferences->tilt_compass.radius[axis], record.tilt_radii[axis]);
+	}
 	sys_put_le16((uint16_t)preferences->time.utc_offset_minutes, record.utc_offset_minutes);
 	sys_put_le16((uint16_t)preferences->declination_minutes, record.declination_minutes);
 	return record;
@@ -162,7 +170,8 @@ static ssize_t read_settings(struct settings_record *record)
 		return ret;
 	}
 	if (entry.type != FS_DIR_ENTRY_FILE ||
-	    (entry.size != sizeof(*record) && entry.size != SETTINGS_V3_SIZE &&
+	    (entry.size != sizeof(*record) && entry.size != SETTINGS_V4_SIZE &&
+	     entry.size != SETTINGS_V3_SIZE &&
 	     entry.size != SETTINGS_V2_SIZE &&
 	     entry.size != sizeof(record->base))) {
 		return -EINVAL;
@@ -226,10 +235,12 @@ int app_settings_load(struct app_preferences *preferences)
 			 memcmp(common->version, file_version_v2, sizeof(file_version_v2)) == 0;
 	bool version_3 = len == SETTINGS_V3_SIZE &&
 			 memcmp(common->version, file_version_v3, sizeof(file_version_v3)) == 0;
-	bool version_4 = len == sizeof(record) &&
+	bool version_4 = len == SETTINGS_V4_SIZE &&
+			 memcmp(common->version, file_version_v4, sizeof(file_version_v4)) == 0;
+	bool version_5 = len == sizeof(record) &&
 			 memcmp(common->version, file_version, sizeof(file_version)) == 0;
 
-	if ((!version_1 && !version_2 && !version_3 && !version_4) ||
+	if ((!version_1 && !version_2 && !version_3 && !version_4 && !version_5) ||
 	    !display_valid(&common->display) || (record.disabled_sensors & ~BIT_MASK(APP_SENSOR_COUNT))) {
 		return -EINVAL;
 	}
@@ -241,7 +252,7 @@ int app_settings_load(struct app_preferences *preferences)
 	if (preferences->compass.radius[0] < 5000 || preferences->compass.radius[1] < 5000) {
 		preferences->compass = defaults.compass;
 	}
-	if (version_2 || version_3 || version_4) {
+	if (!version_1) {
 		int16_t offset = (int16_t)sys_get_le16(record.utc_offset_minutes);
 
 		if (offset >= TIME_ZONE_MIN_MINUTES && offset <= TIME_ZONE_MAX_MINUTES &&
@@ -250,7 +261,7 @@ int app_settings_load(struct app_preferences *preferences)
 		}
 		preferences->time.twelve_hour = record.twelve_hour == 1;
 	}
-	if (version_3 || version_4) {
+	if (!version_1 && !version_2) {
 		int16_t declination = (int16_t)sys_get_le16(record.declination_minutes);
 
 		if (declination >= -COMPASS_DECLINATION_LIMIT_MINUTES &&
@@ -259,8 +270,12 @@ int app_settings_load(struct app_preferences *preferences)
 		}
 	}
 	preferences->disabled_sensors = record.disabled_sensors;
+	for (size_t axis = 0; axis < 3; axis++) {
+		preferences->tilt_compass.offset[axis] = (int32_t)sys_get_le32(record.tilt_offsets[axis]);
+		preferences->tilt_compass.radius[axis] = (int32_t)sys_get_le32(record.tilt_radii[axis]);
+	}
 	last_saved = record;
-	return version_4 ? 0 : app_settings_save(preferences);
+	return version_5 ? 0 : app_settings_save(preferences);
 }
 
 int app_settings_reset(struct app_preferences *preferences)

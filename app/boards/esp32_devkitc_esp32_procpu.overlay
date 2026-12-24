@@ -22,6 +22,13 @@
 		zephyr,display = &oled;
 	};
 
+	zephyr,user {
+		/* Accelerometer axes expressed in SE100 compass X/Y/Z order.
+		 * 1, 2, and 3 mean X, Y, and Z. A negative value reverses an axis.
+		 */
+		compass-accel-axes = <1 2 3>;
+	};
+
 	/* Each switch connects its signal to ground when pressed. The pull-up
 	 * holds the pin high at rest, and active-low marks the low state as a press.
 	 * These GPIO assignments match the wiring table in the project notes.
