@@ -1,8 +1,12 @@
-#ifndef SENSOR_DISPLAY_MGRS_H
-#define SENSOR_DISPLAY_MGRS_H
+#ifndef SENSOR_DISPLAY_SE100_GPS_COMPASS_H
+#define SENSOR_DISPLAY_SE100_GPS_COMPASS_H
 
-#include <stdbool.h>
 #include <stdint.h>
+#include <zephyr/drivers/gnss.h>
+
+void se100_init(void);
+void se100_poll_gps(void);
+bool se100_read_gps(struct gnss_data *data);
 
 struct mgrs_coordinate {
 	uint8_t zone; /* Zero for polar (UPS) coordinates. */
@@ -15,5 +19,7 @@ struct mgrs_coordinate {
 
 /* Convert WGS 84 latitude and longitude in degrees to an extended MGRS grid reference. */
 bool mgrs_from_degrees(double latitude, double longitude, struct mgrs_coordinate *grid);
+
+int se100_read_compass(double field_ut[3]);
 
 #endif

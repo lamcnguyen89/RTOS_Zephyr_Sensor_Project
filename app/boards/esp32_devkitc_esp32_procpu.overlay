@@ -115,7 +115,7 @@
 	};
 
 	/* The local bindings describe these devices as I2C children.
-	 * stick_sensors.c reads their addresses using the node labels.
+	 * Pimoroni_Stick_Sensor.c reads their addresses using the node labels.
 	 */
 	light_sensor: ltr559@23 {
 		compatible = "liteon,ltr559";

@@ -1,4 +1,5 @@
 #include <errno.h>
+#include <stddef.h>
 #include <string.h>
 #include <zephyr/fs/fs.h>
 #include <zephyr/fs/littlefs.h>
@@ -26,10 +27,14 @@ struct settings_record {
 	struct settings_record_v1 base;
 	uint8_t utc_offset_minutes[2];
 	uint8_t twelve_hour;
+	uint8_t declination_minutes[2];
 };
 
+#define SETTINGS_V2_SIZE offsetof(struct settings_record, declination_minutes)
+
 static const uint8_t file_version_v1[] = {'S', 'D', 'S', 1};
-static const uint8_t file_version[] = {'S', 'D', 'S', 2};
+static const uint8_t file_version_v2[] = {'S', 'D', 'S', 2};
+static const uint8_t file_version[] = {'S', 'D', 'S', 3};
 static const struct app_preferences defaults = {
 	.display = {.data_view = MENU_ENVIRONMENT, .environment_page = WEATHER, .gps_page = GPS_POSITION},
 };
@@ -95,6 +100,7 @@ static struct settings_record encode(const struct app_preferences *preferences)
 		sys_put_le32((uint32_t)preferences->compass.radius[axis], record.base.radii[axis]);
 	}
 	sys_put_le16((uint16_t)preferences->time.utc_offset_minutes, record.utc_offset_minutes);
+	sys_put_le16((uint16_t)preferences->declination_minutes, record.declination_minutes);
 	return record;
 }
 
@@ -150,7 +156,8 @@ static ssize_t read_settings(struct settings_record *record)
 		return ret;
 	}
 	if (entry.type != FS_DIR_ENTRY_FILE ||
-	    (entry.size != sizeof(*record) && entry.size != sizeof(record->base))) {
+	    (entry.size != sizeof(*record) && entry.size != SETTINGS_V2_SIZE &&
+	     entry.size != sizeof(record->base))) {
 		return -EINVAL;
 	}
 	struct fs_file_t file;
@@ -205,23 +212,26 @@ int app_settings_load(struct app_preferences *preferences)
 	if (len < 0) {
 		return len;
 	}
-	bool older_file = len == sizeof(record.base) &&
-			  memcmp(record.base.version, file_version_v1, sizeof(file_version_v1)) == 0;
-	bool current_file = len == sizeof(record) &&
-			    memcmp(record.base.version, file_version, sizeof(file_version)) == 0;
+	const struct settings_record_v1 *common = &record.base;
+	bool version_1 = len == sizeof(*common) &&
+			 memcmp(common->version, file_version_v1, sizeof(file_version_v1)) == 0;
+	bool version_2 = len == SETTINGS_V2_SIZE &&
+			 memcmp(common->version, file_version_v2, sizeof(file_version_v2)) == 0;
+	bool version_3 = len == sizeof(record) &&
+			 memcmp(common->version, file_version, sizeof(file_version)) == 0;
 
-	if ((!older_file && !current_file) || !display_valid(&record.base.display)) {
+	if ((!version_1 && !version_2 && !version_3) || !display_valid(&common->display)) {
 		return -EINVAL;
 	}
-	preferences->display = record.base.display;
+	preferences->display = common->display;
 	for (size_t axis = 0; axis < 2; axis++) {
-		preferences->compass.offset[axis] = (int32_t)sys_get_le32(record.base.offsets[axis]);
-		preferences->compass.radius[axis] = (int32_t)sys_get_le32(record.base.radii[axis]);
+		preferences->compass.offset[axis] = (int32_t)sys_get_le32(common->offsets[axis]);
+		preferences->compass.radius[axis] = (int32_t)sys_get_le32(common->radii[axis]);
 	}
 	if (preferences->compass.radius[0] < 5000 || preferences->compass.radius[1] < 5000) {
 		preferences->compass = defaults.compass;
 	}
-	if (current_file) {
+	if (version_2 || version_3) {
 		int16_t offset = (int16_t)sys_get_le16(record.utc_offset_minutes);
 
 		if (offset >= TIME_ZONE_MIN_MINUTES && offset <= TIME_ZONE_MAX_MINUTES &&
@@ -230,8 +240,16 @@ int app_settings_load(struct app_preferences *preferences)
 		}
 		preferences->time.twelve_hour = record.twelve_hour == 1;
 	}
+	if (version_3) {
+		int16_t declination = (int16_t)sys_get_le16(record.declination_minutes);
+
+		if (declination >= -COMPASS_DECLINATION_LIMIT_MINUTES &&
+		    declination <= COMPASS_DECLINATION_LIMIT_MINUTES) {
+			preferences->declination_minutes = declination;
+		}
+	}
 	last_saved = record;
-	return older_file ? app_settings_save(preferences) : 0;
+	return version_3 ? 0 : app_settings_save(preferences);
 }
 
 int app_settings_reset(struct app_preferences *preferences)

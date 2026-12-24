@@ -121,7 +121,7 @@ from the active page or press EN/RESET with BOOT released to see startup again.
 ## How the build describes the hardware
 
 [CMakeLists.txt](../app/CMakeLists.txt) loads Zephyr's build system and adds
-`main.c`, `stick_sensors.c`, and `se100.c` to the application. Zephyr combines
+`main.c`, `Pimoroni_Stick_Sensor.c`, and `se100_GPS_Compass.c` to the application. Zephyr combines
 these sources with the kernel and drivers. [prj.conf](../app/prj.conf) enables
 the I²C, sensor, display, character framebuffer, GNSS, and logging features.
 It also allocates heap and main thread stack space, enables decimal formatting,
@@ -136,10 +136,10 @@ the OLED, Stick sensors, and two possible SE100 compass chips to that bus.
 | --- | --- | --- |
 | `0x3C` | SSD1306 OLED | Zephyr's display driver. The `zephyr,display` chosen property points to this node. |
 | `0x76` | BME280 | Zephyr's sensor driver. `main.c` uses the `weather` node label. |
-| `0x23` | LTR559 | I²C register reads and writes in `stick_sensors.c`, using the `light_sensor` node label. |
-| `0x6A` | LSM6DS3TR-C | I²C register reads and writes in `stick_sensors.c`, using the `motion_sensor` node label. |
-| `0x1E` | HMC5983 | `se100.c` probes the chip and uses Zephyr's register-compatible HMC5883L sensor driver. |
-| `0x0E` | IST8310 | `se100.c` probes the chip and uses Zephyr's IST8310 sensor driver. |
+| `0x23` | LTR559 | I²C register reads and writes in `Pimoroni_Stick_Sensor.c`, using the `light_sensor` node label. |
+| `0x6A` | LSM6DS3TR-C | I²C register reads and writes in `Pimoroni_Stick_Sensor.c`, using the `motion_sensor` node label. |
+| `0x1E` | HMC5983 | `se100_GPS_Compass.c` probes the chip and uses Zephyr's register-compatible HMC5883L sensor driver. |
+| `0x0E` | IST8310 | `se100_GPS_Compass.c` probes the chip and uses Zephyr's IST8310 sensor driver. |
 
 The overlay also enables UART2 on GPIO16 and GPIO17 and attaches Zephyr's
 generic NMEA GNSS driver. UART0 continues to carry the USB serial console.
@@ -153,7 +153,7 @@ tell the app whether a handle can be used after driver initialization.
 The overlay also defines a `bonnet-buttons` GPIO keys device. The two buttons
 and five joystick switches have their own GPIO pins. Each uses an internal
 pull-up and reads as pressed when the switch pulls its pin low. The
-[app wiring table](../app/README.md#wiring) lists the Bonnet and ESP32 pins.
+[app wiring table](../README.md#wiring) lists the Bonnet and ESP32 pins.
 
 ## What happens after the ESP32 resets
 
@@ -170,7 +170,8 @@ first boot starts in Environment.
 2. Every 500 ms, the main loop checks the GPS stream and formats the menu or
    the readings for the active page. When inversion, the active group, a page,
    or a unit changes, the app saves the preferences to LittleFS. Clock format,
-   UTC offset, and compass calibration update the same file. The **Reset** option removes it.
+   UTC offset, compass calibration, and declination update the same file. The **Reset** option
+   removes it.
 3. `prepare_display()` probes the OLED on I²C. It retries about once a second
    until the panel responds, then initializes the driver and allocates the
    character framebuffer with a 10×16 font. The screen fits a title and three
@@ -188,21 +189,22 @@ Zephyr reports pressure in kPa. `read_weather()` converts it to pascals to
 format the Environment page or pass it to `format_altitude()`. The altitude
 formula uses the ratio of measured pressure to the sea-level pressure from
 `prj.conf`. It estimates meters, which the app can also display in feet.
-See the [altitude reference instructions](../app/README.md#altitude-reference)
+See the [altitude reference instructions](../README.md#altitude-reference)
 for how to set a local reference.
 
-[`stick_sensors.c`](../app/src/stick_sensors.c) configures the other two chips
+[`Pimoroni_Stick_Sensor.c`](../app/src/Pimoroni_Stick_Sensor.c) configures the other two chips
 and decodes their data registers. The LTR559 combines two light channel counts
 to estimate lux and reports a separate raw proximity count from 0 through
 2047. The LSM6DS3TR-C returns six signed counts in a single read, with gyro
 X/Y/Z first and acceleration X/Y/Z second. The helper converts them to degrees
-per second and g. [`stick_sensors.h`](../app/src/stick_sensors.h) defines the
+per second and g. [`Pimoroni_Stick_Sensor.h`](../app/src/Pimoroni_Stick_Sensor.h) defines the
 structures and functions that pass these readings to `main.c`.
 
-[`se100.c`](../app/src/se100.c) stores each GNSS update with its receive time.
+[`se100_GPS_Compass.c`](../app/src/se100_GPS_Compass.c) stores each GNSS update with its receive time.
 `se100_poll_gps()` checks for fresh data and tries the next baud rate when the
 stream is unavailable. The GPS pages distinguish a missing stream from a
-receiver that is sending data while acquiring a fix. The compass pages read
+receiver that is sending data while acquiring a fix. The same module converts
+GPS latitude and longitude to MGRS for the position page. The compass pages read
 the active magnetometer through Zephyr's sensor API and show the field or
 an approximate heading from the horizontal components.
 
@@ -228,6 +230,6 @@ the terminal with repeats. The Light & prox page can also show `Lux invalid`
 or `Saturated` when the chip reports unusable measurements.
 
 To follow a reading through the code, start with `main()` and `read_page()` in
-`main.c`. For light or motion, follow the call into `stick_sensors.c` to see
+`main.c`. For light or motion, follow the call into `Pimoroni_Stick_Sensor.c` to see
 which bytes come from the chip. Then return to `draw_screen()` to see how the
 string for that reading reaches the OLED.

@@ -1,6 +1,8 @@
 /* Refresh the OLED and handle the Bonnet menu, pages, and units. */
 #include <errno.h>
 #include <math.h>
+#include <stdlib.h>
+#include <string.h>
 #include <time.h>
 #include <zephyr/display/cfb.h>
 #include <zephyr/drivers/i2c.h>
@@ -14,9 +16,8 @@
 #include <zephyr/sys/util.h>
 
 #include "app_settings.h"
-#include "mgrs.h"
-#include "se100.h"
-#include "stick_sensors.h"
+#include "se100_GPS_Compass.h"
+#include "Pimoroni_Stick_Sensor.h"
 
 LOG_MODULE_REGISTER(sensor_display, LOG_LEVEL_INF);
 
@@ -24,6 +25,7 @@ LOG_MODULE_REGISTER(sensor_display, LOG_LEVEL_INF);
 #define FONT_WIDTH 10
 #define FONT_HEIGHT 16
 #define SCREEN_WIDTH 128
+#define SCREEN_HEIGHT 64
 #define REFRESH_MS 500
 #define SERIAL_LOG_MS 4000
 #define OLED_RETRY_MS 1000
@@ -89,6 +91,7 @@ enum compass_mode {
 	COMPASS_CALIBRATE,
 	/* Keep the existing mode numbers for preferences already saved in flash. */
 	COMPASS_DIRECTION,
+	COMPASS_DECLINATION,
 	COMPASS_MODE_COUNT,
 };
 
@@ -119,11 +122,18 @@ static const struct {
 	enum menu_option option;
 	const char *label;
 } menu_items[] = {
-	{MENU_TIME, "Time"},
+	{MENU_OPTION_COUNT, NULL}, /* Read-only clock row. */
+	{MENU_TIME, "Set Time"},
 	{MENU_ENVIRONMENT, "Environment"},
 	{MENU_GPS_COMPASS, "GPS/Compass"},
 	{MENU_INVERT, "Invert OLED"},
 	{MENU_RESET_SETTINGS, "Reset"},
+};
+
+enum declination_step {
+	DECLINATION_IDLE,
+	DECLINATION_DEGREES,
+	DECLINATION_MINUTES,
 };
 
 struct navigation {
@@ -132,6 +142,10 @@ struct navigation {
 	bool reset_confirm;
 	bool reset_failed;
 	size_t selection;
+	int64_t menu_opened_at;
+	enum declination_step declination_step;
+	bool declination_west;
+	int declination_magnitude;
 };
 
 static struct {
@@ -357,6 +371,9 @@ static const char *page_heading(enum page page, unsigned int unit)
 	if (page == COMPASS && unit == COMPASS_CALIBRATE) {
 		return "Compass Cal";
 	}
+	if (page == COMPASS && unit == COMPASS_DECLINATION) {
+		return "Declination";
+	}
 	if (page == MAGNETIC_FIELD && unit == 1) {
 		return "Field (mG)";
 	}
@@ -438,7 +455,9 @@ static int read_gps(enum page page, unsigned int unit, page_rows rows)
 	return 0;
 }
 
-static void format_gps_time(const struct time_preferences *preferences, bool show_date, page_rows rows)
+
+static bool format_gps_time(const struct time_preferences *preferences, const char *date_format,
+			    page_rows rows)
 {
 	struct gnss_data data;
 
@@ -446,10 +465,10 @@ static void format_gps_time(const struct time_preferences *preferences, bool sho
 	    data.utc.month < 1 || data.utc.month > 12 ||
 	    data.utc.month_day < 1 || data.utc.month_day > 31) {
 		snprintk(rows[0], sizeof(rows[0]), "No GPS time");
-		if (show_date) {
+		if (date_format != NULL) {
 			snprintk(rows[1], sizeof(rows[1]), "%u-hour", preferences->twelve_hour ? 12U : 24U);
 		}
-		return;
+		return false;
 	}
 
 	/* NMEA supplies a two-digit year. Interpret it as 2000–2099. */
@@ -466,9 +485,33 @@ static void format_gps_time(const struct time_preferences *preferences, bool sho
 	gmtime_r(&local_seconds, &local);
 	strftime(rows[0], sizeof(rows[0]), preferences->twelve_hour ? "%I:%M:%S %p" : "%H:%M:%S",
 		 &local);
-	if (show_date) {
-		strftime(rows[1], sizeof(rows[1]), "%Y-%m-%d", &local);
+	if (date_format != NULL) {
+		strftime(rows[1], sizeof(rows[1]), date_format, &local);
 	}
+	return true;
+}
+
+static void format_menu_clock(const struct time_preferences *preferences, int64_t elapsed,
+			      char marker, char *row, size_t size)
+{
+	page_rows clock = {0};
+	char text[sizeof(clock[0]) + sizeof(clock[1])];
+	bool have_time = format_gps_time(preferences, "%d-%b-%Y", clock);
+
+	snprintk(text, sizeof(text), "%s%s%s", clock[0], have_time ? " " : "",
+		 have_time ? clock[1] : "");
+	size_t visible = size - 2; /* Leave space for the selection marker and terminator. */
+	size_t length = strlen(text);
+	size_t offset = 0;
+
+	if (length > visible) {
+		size_t last = length - visible;
+		/* Scroll one character per refresh and pause at both ends. */
+		size_t step = (elapsed / REFRESH_MS) % (last + 5);
+
+		offset = step > 2 ? MIN(step - 2, last) : 0;
+	}
+	snprintk(row, size, "%c%.*s", marker, (int)visible, text + offset);
 }
 
 static void format_timezone(const struct time_preferences *preferences, page_rows rows)
@@ -476,7 +519,7 @@ static void format_timezone(const struct time_preferences *preferences, page_row
 	int offset = preferences->utc_offset_minutes;
 	unsigned int magnitude = offset < 0 ? -offset : offset;
 
-	format_gps_time(preferences, false, rows);
+	format_gps_time(preferences, NULL, rows);
 	snprintk(rows[1], sizeof(rows[1]), "UTC%c%02u:%02u", offset < 0 ? '-' : '+',
 		 magnitude / 60, magnitude % 60);
 	snprintk(rows[2], sizeof(rows[2]), "Center:Time");
@@ -569,8 +612,27 @@ static int read_compass_calibration(struct app_preferences *preferences, page_ro
 	return 0;
 }
 
+static void format_declination(const struct navigation *nav, int saved_minutes, page_rows rows)
+{
+	bool editing = nav->declination_step != DECLINATION_IDLE;
+	bool west = editing ? nav->declination_west : saved_minutes < 0;
+	uint16_t magnitude = editing ? nav->declination_magnitude : abs(saved_minutes);
+
+	snprintk(rows[0], sizeof(rows[0]), "%c%03ud %02um %c", west ? '-' : '+', magnitude / 60U,
+		 magnitude % 60U, west ? 'W' : 'E');
+	if (!editing) {
+		snprintk(rows[1], sizeof(rows[1]), "Center:Edit");
+	} else if (nav->declination_step == DECLINATION_DEGREES) {
+		snprintk(rows[1], sizeof(rows[1]), "Edit degrees");
+		snprintk(rows[2], sizeof(rows[2]), "Center:Min");
+	} else {
+		snprintk(rows[1], sizeof(rows[1]), "Edit minutes");
+		snprintk(rows[2], sizeof(rows[2]), "Center:Save");
+	}
+}
+
 static int read_compass(enum page page, unsigned int unit, struct app_preferences *preferences,
-			page_rows rows)
+			page_rows rows, const char **large_direction)
 {
 	if (page == COMPASS && unit == COMPASS_CALIBRATE) {
 		return read_compass_calibration(preferences, rows);
@@ -605,29 +667,42 @@ static int read_compass(enum page page, unsigned int unit, struct app_preference
 	if (field[0] == 0 && field[1] == 0) {
 		snprintk(rows[0], sizeof(rows[0]), "No heading");
 	} else {
-		double angle = atan2(field[1], field[0]) / RAD_PER_DEG;
+		/* Add east declination, or subtract west declination, to get true heading. */
+		double angle = atan2(field[1], field[0]) / RAD_PER_DEG +
+			       preferences->declination_minutes / 60.0;
+		bool corrected = preferences->declination_minutes != 0;
+
+		if (angle < 0) {
+			angle += 360;
+		}
+		if (angle >= 360) {
+			angle -= 360;
+		}
 
 		if (unit == COMPASS_RADIANS) {
-			snprintk(rows[0], sizeof(rows[0]), "Mag %.2f rad",
-				 (angle < 0 ? angle + 360 : angle) * RAD_PER_DEG);
+			snprintk(rows[0], sizeof(rows[0]), "%s %.2f rad", corrected ? "T" : "Mag",
+				 angle * RAD_PER_DEG);
 		} else if (unit == COMPASS_DIRECTION) {
 			static const char *const directions[] = {"N", "NE", "E", "SE", "S", "SW", "W", "NW"};
-			unsigned int sector = (unsigned int)((angle + 360.0 + 22.5) / 45.0);
+			unsigned int sector = (unsigned int)((angle + 22.5) / 45.0);
 
-			snprintk(rows[0], sizeof(rows[0]), "%s", directions[sector % ARRAY_SIZE(directions)]);
+			*large_direction = directions[sector % ARRAY_SIZE(directions)];
+			snprintk(rows[0], sizeof(rows[0]), "%s", *large_direction);
 		} else {
-			unsigned int heading = (unsigned int)(angle + 360.5) % 360;
+			unsigned int heading = (unsigned int)(angle + 0.5) % 360;
 
-			snprintk(rows[0], sizeof(rows[0]), "Mag %03u deg", heading);
+			snprintk(rows[0], sizeof(rows[0]), "%s %03u deg", corrected ? "True" : "Mag", heading);
 		}
 	}
 	snprintk(rows[1], sizeof(rows[1]), "Keep level");
-	snprintk(rows[2], sizeof(rows[2]), "%s", calibrated ? "Calibrated" : "Uncalibrated");
+	if (!calibrated) {
+		snprintk(rows[2], sizeof(rows[2]), "Uncalibrated");
+	}
 	return 0;
 }
 
 static int read_page(enum page page, unsigned int unit, struct app_preferences *preferences,
-		     page_rows rows)
+		     page_rows rows, const char **large_direction)
 {
 	/* Sample the sensor used by the visible page on this refresh. */
 	switch (page) {
@@ -644,7 +719,7 @@ static int read_page(enum page page, unsigned int unit, struct app_preferences *
 		return read_gps(page, unit, rows);
 	case COMPASS:
 	case MAGNETIC_FIELD:
-		return read_compass(page, unit, preferences, rows);
+		return read_compass(page, unit, preferences, rows, large_direction);
 	default:
 		return -EINVAL;
 	}
@@ -692,6 +767,52 @@ static void draw_screen(const char *heading, const char *const rows[3])
 	flush_screen();
 }
 
+static void draw_large_direction(const char *direction, const char *status)
+{
+	/* The five low bits of each byte are one row of the letter, left to right. */
+	static const uint8_t glyphs['W' - 'E' + 1][7] = {
+		['E' - 'E'] = {0x1f, 0x10, 0x10, 0x1e, 0x10, 0x10, 0x1f},
+		['N' - 'E'] = {0x11, 0x19, 0x19, 0x15, 0x13, 0x13, 0x11},
+		['S' - 'E'] = {0x0f, 0x10, 0x10, 0x0e, 0x01, 0x01, 0x1e},
+		['W' - 'E'] = {0x11, 0x11, 0x11, 0x15, 0x15, 0x15, 0x0a},
+	};
+	const unsigned int glyph_width = 5;
+	const unsigned int glyph_height = ARRAY_SIZE(glyphs[0]);
+	bool show_status = status[0] != '\0';
+	unsigned int height = SCREEN_HEIGHT - (show_status ? FONT_HEIGHT : 0);
+	unsigned int letters = direction[1] == '\0' ? 1 : 2;
+	unsigned int width = (glyph_width + 1) * letters - 1;
+	unsigned int scale = MIN(SCREEN_WIDTH / width, height / glyph_height);
+	unsigned int left = (SCREEN_WIDTH - width * scale) / 2;
+	unsigned int top = (height - glyph_height * scale) / 2;
+
+	cfb_framebuffer_clear(oled, false);
+	for (unsigned int letter = 0; letter < letters; letter++) {
+		const uint8_t *glyph = glyphs[direction[letter] - 'E'];
+
+		for (unsigned int y = 0; y < glyph_height; y++) {
+			for (unsigned int x = 0; x < glyph_width; x++) {
+				if ((glyph[y] & BIT(glyph_width - 1 - x)) == 0) {
+					continue;
+				}
+				struct cfb_position start = {
+					.x = left + (letter * (glyph_width + 1) + x) * scale,
+					.y = top + y * scale,
+				};
+				struct cfb_position end = {.x = start.x + scale - 1, .y = start.y};
+
+				for (unsigned int line = 0; line < scale; line++, start.y++, end.y++) {
+					cfb_draw_line(oled, &start, &end);
+				}
+			}
+		}
+	}
+	if (show_status) {
+		cfb_draw_text(oled, status, 4, height);
+	}
+	flush_screen();
+}
+
 static bool navigate_time(uint16_t key, struct navigation *nav, struct time_preferences *preferences)
 {
 	if (!nav->timezone_open) {
@@ -736,10 +857,48 @@ static bool navigate_time(uint16_t key, struct navigation *nav, struct time_pref
 	return true;
 }
 
+static bool edit_declination(uint16_t key, struct navigation *nav, int16_t *saved_minutes)
+{
+	int step = nav->declination_step == DECLINATION_DEGREES ? 60 : 1;
+
+	switch (key) {
+	case INPUT_KEY_LEFT:
+	case INPUT_KEY_RIGHT:
+		nav->declination_west = key == INPUT_KEY_LEFT;
+		return true;
+	case INPUT_KEY_UP:
+	case INPUT_KEY_DOWN:
+		if (key == INPUT_KEY_DOWN) {
+			step = -step;
+		}
+		nav->declination_magnitude = CLAMP(nav->declination_magnitude + step, 0,
+						   COMPASS_DECLINATION_LIMIT_MINUTES);
+		return true;
+	case INPUT_KEY_ENTER:
+		if (nav->declination_step == DECLINATION_DEGREES) {
+			nav->declination_step = DECLINATION_MINUTES;
+		} else {
+			*saved_minutes = nav->declination_west ? -nav->declination_magnitude :
+								nav->declination_magnitude;
+			nav->declination_step = DECLINATION_IDLE;
+		}
+		return true;
+	case INPUT_KEY_A:
+		nav->declination_step = DECLINATION_IDLE;
+		return true;
+	default:
+		return false;
+	}
+}
+
 static bool navigate(uint16_t key, struct navigation *nav, struct app_preferences *settings,
 		     bool display_ready)
 {
 	struct display_preferences *preferences = &settings->display;
+
+	if (nav->declination_step != DECLINATION_IDLE) {
+		return edit_declination(key, nav, &settings->declination_minutes);
+	}
 
 	if (compass_cal.deadline != 0) {
 		if (key == INPUT_KEY_A) {
@@ -787,6 +946,9 @@ static bool navigate(uint16_t key, struct navigation *nav, struct app_preference
 		case INPUT_KEY_ENTER: {
 			enum menu_option option = menu_items[nav->selection].option;
 
+			if (option == MENU_OPTION_COUNT) {
+				return false;
+			}
 			if (option == MENU_INVERT) {
 				preferences->inverted = !preferences->inverted;
 				if (display_ready) {
@@ -817,12 +979,8 @@ static bool navigate(uint16_t key, struct navigation *nav, struct app_preference
 	case INPUT_KEY_A:
 	case INPUT_KEY_B:
 		nav->timezone_open = false;
-		for (size_t i = 0; i < ARRAY_SIZE(menu_items); i++) {
-			if (menu_items[i].option == preferences->data_view) {
-				nav->selection = i;
-				break;
-			}
-		}
+		nav->selection = 0;
+		nav->menu_opened_at = k_uptime_get();
 		if (key == INPUT_KEY_A) {
 			/* Backing out of a data view leads to Environment. */
 			preferences->data_view = MENU_ENVIRONMENT;
@@ -850,6 +1008,12 @@ static bool navigate(uint16_t key, struct navigation *nav, struct app_preference
 		if (*page == COMPASS && preferences->units[COMPASS] == COMPASS_CALIBRATE) {
 			compass_cal.count = 0;
 			compass_cal.deadline = k_uptime_get() + COMPASS_CAL_MS;
+			return true;
+		}
+		if (*page == COMPASS && preferences->units[COMPASS] == COMPASS_DECLINATION) {
+			nav->declination_step = DECLINATION_DEGREES;
+			nav->declination_magnitude = abs(settings->declination_minutes);
+			nav->declination_west = settings->declination_minutes < 0;
 			return true;
 		}
 		return false;
@@ -906,6 +1070,7 @@ int main(void)
 		int refresh_ms = compass_cal.deadline != 0 ? COMPASS_CAL_SAMPLE_MS : REFRESH_MS;
 		int64_t next_refresh = k_uptime_get() + refresh_ms;
 		const char *heading = "Menu";
+		const char *large_direction = NULL;
 		page_rows rows = {0};
 
 		se100_poll_gps();
@@ -915,21 +1080,27 @@ int main(void)
 			snprintk(rows[1], sizeof(rows[1]), "Center:erase");
 			snprintk(rows[2], sizeof(rows[2]), "A:Cancel");
 		} else if (nav.menu_open) {
-			size_t first = nav.selection < ARRAY_SIZE(rows) ? 0 : nav.selection + 1 - ARRAY_SIZE(rows);
+			size_t visible_items = ARRAY_SIZE(rows);
+			size_t first = nav.selection < visible_items ? 0 : nav.selection + 1 - visible_items;
 
-			for (size_t i = 0; i < ARRAY_SIZE(rows); i++) {
+			for (size_t i = 0; i < visible_items; i++) {
 				size_t item = first + i;
+				char marker = item == nav.selection ? '>' : ' ';
 
-				snprintk(rows[i], sizeof(rows[i]), "%c%s",
-					 item == nav.selection ? '>' : ' ', menu_items[item].label);
+				if (menu_items[item].option == MENU_OPTION_COUNT) {
+					format_menu_clock(&settings.time, k_uptime_get() - nav.menu_opened_at,
+							  marker, rows[i], sizeof(rows[i]));
+				} else {
+					snprintk(rows[i], sizeof(rows[i]), "%c%s", marker, menu_items[item].label);
+				}
 			}
 		} else if (preferences->data_view == MENU_TIME) {
 			if (nav.timezone_open) {
 				heading = "Timezone";
 				format_timezone(&settings.time, rows);
 			} else {
-				heading = "Time";
-				format_gps_time(&settings.time, true, rows);
+				heading = "Set Time";
+				format_gps_time(&settings.time, "%Y-%m-%d", rows);
 				snprintk(rows[2], sizeof(rows[2]), "L/R:Timezone");
 			}
 		} else {
@@ -939,8 +1110,10 @@ int main(void)
 			int ret = sensor_status[page];
 
 			heading = page_heading(page, unit);
-			if (ret == 0) {
-				ret = read_page(page, unit, &settings, rows);
+			if (page == COMPASS && unit == COMPASS_DECLINATION) {
+				format_declination(&nav, settings.declination_minutes, rows);
+			} else if (ret == 0) {
+				ret = read_page(page, unit, &settings, rows, &large_direction);
 			}
 			if (ret < 0) {
 				snprintk(rows[0], sizeof(rows[0]), "Sensor error");
@@ -958,7 +1131,9 @@ int main(void)
 
 		bool display_ready = prepare_display(preferences->inverted);
 
-		if (display_ready) {
+		if (display_ready && large_direction != NULL) {
+			draw_large_direction(large_direction, rows[2]);
+		} else if (display_ready) {
 			const char *lines[] = {rows[0], rows[1], rows[2]};
 
 			draw_screen(heading, lines);

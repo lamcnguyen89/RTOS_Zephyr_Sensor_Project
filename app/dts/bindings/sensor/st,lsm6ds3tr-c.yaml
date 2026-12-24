@@ -1,5 +1,5 @@
 # Describe the motion sensor as an I2C device with a required reg address.
-# stick_sensors.c uses the generated bus and address to access the registers.
+# Pimoroni_Stick_Sensor.c uses the generated bus and address to access the registers.
 description: STMicroelectronics LSM6DS3TR-C accelerometer and gyroscope
 compatible: "st,lsm6ds3tr-c"
 include: i2c-device.yaml

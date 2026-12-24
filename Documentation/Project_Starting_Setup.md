@@ -119,7 +119,7 @@ Logical wiring diagram — not a physical board layout. Matching colored wires r
 | GPIO21 | SDA                   | Pin 3                    |
 | GPIO22 | SCL                   | Pin 5                    |
 
-For the GPS and compass added to this project, see the [SE100 wiring table](../app/README.md#se100).
+For the GPS and compass added to this project, see the [SE100 wiring table](../README.md#se100).
 
 The OLED Bonnet uses the Raspberry Pi's header layout, so its physical pin numbers differ from the ESP32's GPIO numbers.&#x20;
 

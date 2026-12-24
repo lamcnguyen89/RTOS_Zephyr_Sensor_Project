@@ -1,5 +1,5 @@
 # Match the overlay's compatible string and inherit the I2C address rules.
-# stick_sensors.c issues the register reads and writes for this part.
+# Pimoroni_Stick_Sensor.c issues the register reads and writes for this part.
 description: Lite-On LTR-559 ambient light and proximity sensor
 compatible: "liteon,ltr559"
 include: i2c-device.yaml

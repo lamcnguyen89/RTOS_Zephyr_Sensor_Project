@@ -7,7 +7,7 @@
 #include <zephyr/sys/byteorder.h>
 #include <zephyr/sys/util.h>
 
-#include "stick_sensors.h"
+#include "Pimoroni_Stick_Sensor.h"
 
 /* Zephyr 4.2 has no sensor driver for these two exact parts. An i2c_dt_spec
  * stores the bus handle and the device address from the overlay. The _dt

@@ -1,6 +1,6 @@
 /* Include guard allows multiple source files to share these declarations. */
-#ifndef STICK_SENSORS_H_
-#define STICK_SENSORS_H_
+#ifndef PIMORONI_STICK_SENSOR_H_
+#define PIMORONI_STICK_SENSOR_H_
 
 #include <stdbool.h>
 #include <stdint.h>

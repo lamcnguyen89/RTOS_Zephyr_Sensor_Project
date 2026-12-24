@@ -29,6 +29,7 @@ enum menu_option {
 #define TIME_ZONE_MIN_MINUTES (-12 * 60)
 #define TIME_ZONE_MAX_MINUTES (14 * 60)
 #define TIME_ZONE_STEP_MINUTES 15
+#define COMPASS_DECLINATION_LIMIT_MINUTES (180 * 60)
 
 struct display_preferences {
 	uint8_t data_view;
@@ -53,6 +54,7 @@ struct app_preferences {
 	struct display_preferences display;
 	struct compass_calibration compass;
 	struct time_preferences time;
+	int16_t declination_minutes; /* East is positive, West is negative. */
 };
 
 int app_settings_load(struct app_preferences *preferences);
