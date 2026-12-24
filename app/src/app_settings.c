@@ -9,6 +9,7 @@
 #include <zephyr/sys/util.h>
 
 #include "app_settings.h"
+#include "walking.h"
 
 #define SETTINGS_MOUNT "/prefs"
 #define SETTINGS_FILE SETTINGS_MOUNT "/settings.bin"
@@ -32,19 +33,23 @@ struct settings_record {
 	uint8_t disabled_sensors;
 	uint8_t tilt_offsets[3][4];
 	uint8_t tilt_radii[3][4];
+	uint8_t walking_step_cm;
 };
 
 #define SETTINGS_V2_SIZE offsetof(struct settings_record, declination_minutes)
 #define SETTINGS_V3_SIZE offsetof(struct settings_record, disabled_sensors)
 #define SETTINGS_V4_SIZE offsetof(struct settings_record, tilt_offsets)
+#define SETTINGS_V5_SIZE offsetof(struct settings_record, walking_step_cm)
 
 static const uint8_t file_version_v1[] = {'S', 'D', 'S', 1};
 static const uint8_t file_version_v2[] = {'S', 'D', 'S', 2};
 static const uint8_t file_version_v3[] = {'S', 'D', 'S', 3};
 static const uint8_t file_version_v4[] = {'S', 'D', 'S', 4};
-static const uint8_t file_version[] = {'S', 'D', 'S', 5};
+static const uint8_t file_version_v5[] = {'S', 'D', 'S', 5};
+static const uint8_t file_version[] = {'S', 'D', 'S', 6};
 static const struct app_preferences defaults = {
 	.display = {.data_view = MENU_ENVIRONMENT, .environment_page = WEATHER, .gps_page = GPS_POSITION},
+	.walking_step_cm = WALK_STEP_DEFAULT_CM,
 };
 
 FS_LITTLEFS_DECLARE_DEFAULT_CONFIG(settings_lfs);
@@ -101,6 +106,7 @@ static struct settings_record encode(const struct app_preferences *preferences)
 		.base.display = preferences->display,
 		.twelve_hour = preferences->time.twelve_hour,
 		.disabled_sensors = preferences->disabled_sensors,
+		.walking_step_cm = preferences->walking_step_cm,
 	};
 
 	memcpy(record.base.version, file_version, sizeof(file_version));
@@ -170,7 +176,8 @@ static ssize_t read_settings(struct settings_record *record)
 		return ret;
 	}
 	if (entry.type != FS_DIR_ENTRY_FILE ||
-	    (entry.size != sizeof(*record) && entry.size != SETTINGS_V4_SIZE &&
+	    (entry.size != sizeof(*record) && entry.size != SETTINGS_V5_SIZE &&
+	     entry.size != SETTINGS_V4_SIZE &&
 	     entry.size != SETTINGS_V3_SIZE &&
 	     entry.size != SETTINGS_V2_SIZE &&
 	     entry.size != sizeof(record->base))) {
@@ -237,10 +244,12 @@ int app_settings_load(struct app_preferences *preferences)
 			 memcmp(common->version, file_version_v3, sizeof(file_version_v3)) == 0;
 	bool version_4 = len == SETTINGS_V4_SIZE &&
 			 memcmp(common->version, file_version_v4, sizeof(file_version_v4)) == 0;
-	bool version_5 = len == sizeof(record) &&
+	bool version_5 = len == SETTINGS_V5_SIZE &&
+			 memcmp(common->version, file_version_v5, sizeof(file_version_v5)) == 0;
+	bool version_6 = len == sizeof(record) &&
 			 memcmp(common->version, file_version, sizeof(file_version)) == 0;
 
-	if ((!version_1 && !version_2 && !version_3 && !version_4 && !version_5) ||
+	if ((!version_1 && !version_2 && !version_3 && !version_4 && !version_5 && !version_6) ||
 	    !display_valid(&common->display) || (record.disabled_sensors & ~BIT_MASK(APP_SENSOR_COUNT))) {
 		return -EINVAL;
 	}
@@ -274,8 +283,11 @@ int app_settings_load(struct app_preferences *preferences)
 		preferences->tilt_compass.offset[axis] = (int32_t)sys_get_le32(record.tilt_offsets[axis]);
 		preferences->tilt_compass.radius[axis] = (int32_t)sys_get_le32(record.tilt_radii[axis]);
 	}
+	if (record.walking_step_cm >= WALK_STEP_MIN_CM && record.walking_step_cm <= WALK_STEP_MAX_CM) {
+		preferences->walking_step_cm = record.walking_step_cm;
+	}
 	last_saved = record;
-	return version_5 ? 0 : app_settings_save(preferences);
+	return version_6 ? 0 : app_settings_save(preferences);
 }
 
 int app_settings_reset(struct app_preferences *preferences)

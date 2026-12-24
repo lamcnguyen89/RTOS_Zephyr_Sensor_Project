@@ -28,6 +28,8 @@ struct trip {
 	uint32_t speed_mm_s;
 };
 
+enum trip_gps_status trip_fix_status(const struct gnss_data *data);
+
 /* All times are monotonic milliseconds. The caller serializes access. */
 void trip_update(struct trip *trip, const struct gnss_data *data, int64_t now);
 void trip_clear_fix(struct trip *trip);

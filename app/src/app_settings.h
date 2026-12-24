@@ -70,6 +70,7 @@ struct app_preferences {
 	int16_t declination_minutes; /* East is positive, West is negative. */
 	uint8_t disabled_sensors;
 	struct tilt_compass_calibration tilt_compass;
+	uint8_t walking_step_cm;
 };
 
 int app_settings_load(struct app_preferences *preferences);

@@ -56,10 +56,12 @@ main menu.
 
 - **OLED Inv** switches the colors on every screen.
 - **Weather** controls temperature, humidity, pressure, and estimated altitude.
+  Turning it off also pauses Elevation gain and loss.
   **Light** controls ambient light and proximity. **Motion** controls the
   accelerometer and gyroscope.
 - **GPS** controls GPS position, speed, time, and Trip measurements. Turning GPS
   off during a trip keeps its totals and treats the disabled period as a gap.
+  Walking Distance can estimate distance with GPS off.
   **Compass** controls heading and magnetic field readings.
 
 These toggles control which readings the firmware uses. Disabled sensor pages
@@ -81,8 +83,8 @@ requires a current GPS fix with HDOP of 5.0 or better.
   start clears the totals. Trip data is stored in RAM for the current power
   session.
 - Use **Left / Right** to cycle through Trip, Tilt-compensated Compass, Return
-  to Start Arrow, and Walking Distance During GPS Gaps. The last two pages
-  are placeholders. Tracking continues while you use other pages or the menu.
+  to Start Arrow, Elevation Gain/Loss, and Walking Distance During GPS Gaps.
+  Tracking continues while you use other pages or the menu.
 
 **Trip GPS Gap** means the GPS signal or fix quality dropped. Elapsed time
 keeps counting, and distance and moving time resume once there are consecutive
@@ -114,6 +116,61 @@ nonzero correction is set.
 
 The heading uses gravity from the accelerometer to remove the vertical
 component of the magnetic field. [NXP tilt-compensated compass application note](https://www.nxp.com/docs/en/application-note/AN4248.pdf)
+
+### Return to start arrow
+
+From **Trip**, press **Right** twice to open **Return Start**. Starting a new
+trip marks its first GPS position automatically. You can also press **Center**
+on **Return Start** to mark your current position with a usable GPS fix,
+replacing any previous mark. The point is kept for the current power session.
+
+The screen shows straight-line distance and **Brg**, the bearing to the start
+in degrees clockwise from true north. Enable **GPS**, **Motion**, and
+**Compass** for the arrow, and calibrate **Tilt Compass** and set your local
+declination. The top of the screen represents the unit's forward direction.
+The arrow uses the compass heading, so it works while you stand still.
+
+**Near start** appears within 10 meters, where GPS jitter can make the arrow
+unstable. If the compass heading is unavailable, the GPS distance and bearing
+are still shown when a usable fix is available.
+
+### Elevation gain and loss
+
+From **Trip**, press **Right** three times to open **Elevation**. Enable
+**Weather** in Settings, then press **Center** to start measuring. The page
+shows cumulative **Gain**, cumulative **Loss**, and current **Alt** in meters.
+Press **Center** again to stop and keep the totals. Starting another elevation
+session clears those totals. Elevation has its own start and stop controls and
+continues measuring while you use other pages. Totals are kept for the current
+power session.
+
+The BME280 tracks pressure changes. A 3-meter reversal threshold filters out
+small swings. When good GPS altitude fixes are available, they provide an
+absolute reference and gradually correct pressure drift. Elevation also works
+with pressure alone, using the configured sea-level pressure for its altitude
+estimate. If pressure readings become unavailable, the totals pause and
+resume from the next usable reading, skipping the gap.
+
+### Walking distance during GPS gaps
+
+From **Trip**, press **Left** once to open **Walking Dist**. Enable **Motion**
+in Settings. GPS is optional and may be off for the entire walk.
+
+- Press **Center** to start. Press it again to stop and keep the totals. A new
+  walk clears the totals. The tracker runs while you use other pages.
+- **Walk GPS** uses ground speed between usable GPS fixes. **Walk Steps** uses
+  the motion sensor's step count and your step length during GPS gaps or while
+  GPS is disabled. The meter total includes both sources, and **Est** shows
+  the step-based portion while tracking. GPS recovery starts a new measured
+  interval at the first good fix.
+- The default step length is **70 cm per step**. To calibrate, measure the
+  distance you cover over 20 or more normal steps and divide by the step
+  count. With walking stopped, set that length using **Up / Down** in 1 cm
+  increments. The app saves it in `/prefs/settings.bin`.
+
+Carry the sensor close to your body and use a continuous walking pace. The
+pedometer looks for consecutive steps, so very short bouts can be missed.
+[LSM6DS3TR-C pedometer application note](https://www.st.com.cn/resource/en/application_note/an5130-lsm6ds3trc-alwayson-3d-accelerometer-and-3d-gyroscope-stmicroelectronics.pdf)
 
 ## GPS and compass pages
 

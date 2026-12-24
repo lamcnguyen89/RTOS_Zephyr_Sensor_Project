@@ -7,6 +7,7 @@
 #include <zephyr/logging/log.h>
 
 #include "se100_GPS_Compass.h"
+#include "return_to_start.h"
 
 LOG_MODULE_REGISTER(se100, LOG_LEVEL_INF);
 
@@ -35,6 +36,8 @@ static const struct compass_candidate {
 static K_MUTEX_DEFINE(gps_lock);
 static struct gnss_data latest_gps;
 static struct trip gps_trip;
+static struct navigation_data start_position;
+static bool has_start_position;
 static int64_t gps_received_at = -GPS_DATA_TIMEOUT_MS;
 static int64_t next_baud_check;
 static size_t baud_index;
@@ -94,13 +97,21 @@ void se100_set_gps_enabled(bool enabled)
 	k_mutex_unlock(&gps_lock);
 }
 
-bool se100_read_gps(struct gnss_data *data)
+bool se100_read_gps_sample(struct gnss_data *data, int64_t *received_at_ms)
 {
 	k_mutex_lock(&gps_lock, K_FOREVER);
 	*data = latest_gps;
+	if (received_at_ms != NULL) {
+		*received_at_ms = gps_received_at;
+	}
 	bool fresh = gps_enabled && k_uptime_get() - gps_received_at < GPS_DATA_TIMEOUT_MS;
 	k_mutex_unlock(&gps_lock);
 	return fresh;
+}
+
+bool se100_read_gps(struct gnss_data *data)
+{
+	return se100_read_gps_sample(data, NULL);
 }
 
 struct trip_stats se100_read_trip(void)
@@ -115,8 +126,39 @@ struct trip_stats se100_read_trip(void)
 void se100_toggle_trip(void)
 {
 	k_mutex_lock(&gps_lock, K_FOREVER);
+	bool was_running = gps_trip.stats.running;
+
 	trip_toggle(&gps_trip, k_uptime_get());
+	if (!was_running && gps_trip.stats.running) {
+		start_position = latest_gps.nav_data;
+		has_start_position = return_position_valid(&start_position);
+	}
 	k_mutex_unlock(&gps_lock);
+}
+
+void se100_mark_start(void)
+{
+	k_mutex_lock(&gps_lock, K_FOREVER);
+	if (trip_read(&gps_trip, k_uptime_get()).gps_status == TRIP_GPS_READY &&
+	    return_position_valid(&latest_gps.nav_data)) {
+		start_position = latest_gps.nav_data;
+		has_start_position = true;
+	}
+	k_mutex_unlock(&gps_lock);
+}
+
+struct return_fix se100_read_return_fix(void)
+{
+	k_mutex_lock(&gps_lock, K_FOREVER);
+	struct return_fix fix = {
+		.gps_status = trip_read(&gps_trip, k_uptime_get()).gps_status,
+		.has_start = has_start_position,
+		.current = latest_gps.nav_data,
+		.start = start_position,
+	};
+
+	k_mutex_unlock(&gps_lock);
+	return fix;
 }
 
 void se100_poll_gps(void)

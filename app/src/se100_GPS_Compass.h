@@ -10,8 +10,19 @@ void se100_init(void);
 void se100_set_gps_enabled(bool enabled);
 void se100_poll_gps(void);
 bool se100_read_gps(struct gnss_data *data);
+bool se100_read_gps_sample(struct gnss_data *data, int64_t *received_at_ms);
 struct trip_stats se100_read_trip(void);
 void se100_toggle_trip(void);
+
+struct return_fix {
+	enum trip_gps_status gps_status;
+	bool has_start;
+	struct navigation_data current;
+	struct navigation_data start;
+};
+
+void se100_mark_start(void);
+struct return_fix se100_read_return_fix(void);
 
 struct mgrs_coordinate {
 	uint8_t zone; /* Zero for polar (UPS) coordinates. */

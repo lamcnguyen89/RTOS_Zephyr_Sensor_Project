@@ -10,6 +10,9 @@ target_sources(app PRIVATE
   src/Pimoroni_Stick_Sensor.c
   src/se100_GPS_Compass.c
   src/app_settings.c
+  src/elevation.c
+  src/return_to_start.c
   src/tilt_compass.c
   src/trip.c
+  src/walking.c
 )

@@ -12,7 +12,7 @@ static enum trip_gps_status gps_status(const struct trip *trip, int64_t now)
 	return trip->stats.gps_status;
 }
 
-static enum trip_gps_status fix_status(const struct gnss_data *data)
+enum trip_gps_status trip_fix_status(const struct gnss_data *data)
 {
 	if (data->info.fix_status != GNSS_FIX_STATUS_GNSS_FIX &&
 	    data->info.fix_status != GNSS_FIX_STATUS_DGNSS_FIX) {
@@ -26,7 +26,7 @@ static enum trip_gps_status fix_status(const struct gnss_data *data)
 
 void trip_update(struct trip *trip, const struct gnss_data *data, int64_t now)
 {
-	enum trip_gps_status status = fix_status(data);
+	enum trip_gps_status status = trip_fix_status(data);
 	uint32_t speed = data->nav_data.speed >= MOVING_SPEED_MM_S ? data->nav_data.speed : 0;
 
 	if (trip->stats.running && status == TRIP_GPS_READY &&

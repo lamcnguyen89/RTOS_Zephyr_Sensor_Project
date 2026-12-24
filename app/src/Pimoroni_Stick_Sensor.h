@@ -25,5 +25,7 @@ int ltr559_init(void);
 int ltr559_read(struct optical_reading *reading);
 int lsm6ds3tr_init(void);
 int lsm6ds3tr_read(struct motion_reading *reading);
+int lsm6ds3tr_set_pedometer(bool enabled);
+int lsm6ds3tr_read_steps(uint16_t *steps);
 
 #endif

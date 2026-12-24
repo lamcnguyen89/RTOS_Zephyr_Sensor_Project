@@ -34,11 +34,14 @@ enum ltr559_register {
 };
 
 enum lsm6ds3tr_register {
+	LSM6DS3TR_INT2_CTRL = 0x0e,
 	LSM6DS3TR_WHO_AM_I = 0x0f,
 	LSM6DS3TR_CTRL1_XL = 0x10,
 	LSM6DS3TR_CTRL2_G = 0x11,
 	LSM6DS3TR_CTRL3_C = 0x12,
+	LSM6DS3TR_CTRL10_C = 0x19,
 	LSM6DS3TR_OUTX_L_G = 0x22,
+	LSM6DS3TR_STEP_COUNTER_L = 0x4b,
 };
 
 int ltr559_init(void)
@@ -176,7 +179,8 @@ int lsm6ds3tr_init(void)
 	if (ret < 0) {
 		return ret;
 	}
-	return i2c_reg_write_byte_dt(&motion, LSM6DS3TR_CTRL2_G, 0x30); /* 52 Hz, +/-250 dps */
+	ret = i2c_reg_write_byte_dt(&motion, LSM6DS3TR_CTRL2_G, 0x30); /* 52 Hz, +/-250 dps */
+	return ret < 0 ? ret : lsm6ds3tr_set_pedometer(false);
 }
 
 int lsm6ds3tr_read(struct motion_reading *reading)
@@ -202,4 +206,33 @@ int lsm6ds3tr_read(struct motion_reading *reading)
 		reading->accel_g[axis] = accel * 0.000061;
 	}
 	return 0;
+}
+
+int lsm6ds3tr_set_pedometer(bool enabled)
+{
+	const uint8_t counter_rollover = BIT(6);
+	const uint8_t pedometer_functions = BIT(4) | BIT(2);
+
+	if (enabled) {
+		/* Enable overflow routing so the counter wraps to zero. */
+		int ret = i2c_reg_update_byte_dt(&motion, LSM6DS3TR_INT2_CTRL,
+						counter_rollover, counter_rollover);
+
+		if (ret < 0) {
+			return ret;
+		}
+	}
+	return i2c_reg_update_byte_dt(&motion, LSM6DS3TR_CTRL10_C, pedometer_functions,
+				      enabled ? pedometer_functions : 0);
+}
+
+int lsm6ds3tr_read_steps(uint16_t *steps)
+{
+	uint8_t counter[2];
+	int ret = i2c_burst_read_dt(&motion, LSM6DS3TR_STEP_COUNTER_L, counter, sizeof(counter));
+
+	if (ret == 0) {
+		*steps = sys_get_le16(counter);
+	}
+	return ret;
 }

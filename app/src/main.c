@@ -16,8 +16,11 @@
 #include <zephyr/sys/util.h>
 
 #include "app_settings.h"
+#include "elevation.h"
+#include "return_to_start.h"
 #include "se100_GPS_Compass.h"
 #include "Pimoroni_Stick_Sensor.h"
+#include "walking.h"
 
 LOG_MODULE_REGISTER(sensor_display, LOG_LEVEL_INF);
 
@@ -39,6 +42,11 @@ LOG_MODULE_REGISTER(sensor_display, LOG_LEVEL_INF);
 #define TILT_COMPASS_CAL_MS 30000
 #define COMPASS_CAL_SAMPLE_MS 150
 #define TILT_MAX_GYRO_DPS 45.0
+#define RETURN_NEAR_START_M 10.0
+#define ELEVATION_SAMPLE_MS 500
+#define ELEVATION_GPS_MAX_HDOP 3000
+#define ELEVATION_GPS_MIN_SATELLITES 6
+#define WALK_SAMPLE_MS 100
 
 #define COMPASS_ACCEL_AXES_NODE DT_PATH(zephyr_user)
 #define ACCEL_AXIS(index) ((int32_t)DT_PROP_BY_IDX(COMPASS_ACCEL_AXES_NODE, compass_accel_axes, index))
@@ -177,6 +185,7 @@ enum fusion_tool {
 	FUSION_TRIP,
 	FUSION_TILT_COMPASS,
 	FUSION_RETURN_TO_START,
+	FUSION_ELEVATION,
 	FUSION_WALKING_DISTANCE,
 	FUSION_TOOL_COUNT,
 };
@@ -216,6 +225,14 @@ static struct {
 	float samples[TILT_COMPASS_CAL_MS / COMPASS_CAL_SAMPLE_MS + 1][3];
 	const char *result[COMPASS_CAL_KIND_COUNT];
 } compass_cal;
+
+static struct elevation elevation_session;
+static int64_t next_elevation_sample;
+static int elevation_pressure_error;
+static struct walking_session walking;
+static int64_t next_walking_sample;
+static bool walking_pedometer_enabled;
+static bool walking_step_save_failed;
 
 K_MSGQ_DEFINE(bonnet_presses, sizeof(uint16_t), 8, __alignof__(uint16_t));
 
@@ -313,7 +330,7 @@ static int format_altitude(double pressure_pa, unsigned int unit, page_rows rows
 	if (pressure_pa <= 0.0) {
 		return -ERANGE;
 	}
-	double meters = 44330.0 * (1.0 - pow(pressure_pa / reference_pa, 1.0 / 5.255));
+	double meters = elevation_barometric_altitude(pressure_pa, reference_pa);
 	bool feet = unit == 0;
 
 	snprintk(rows[0], sizeof(rows[0]), "%8.1f %s", feet ? meters / METERS_PER_FOOT : meters,
@@ -323,12 +340,9 @@ static int format_altitude(double pressure_pa, unsigned int unit, page_rows rows
 	return 0;
 }
 
-static int read_weather(enum page page, unsigned int unit, page_rows rows)
+static int read_pressure_pa(double *pressure_pa)
 {
-	/* Both pages use the BME280 pressure channel. Environment adds
-	 * temperature and relative humidity from the same sample.
-	 */
-	struct sensor_value pressure, temperature, humidity;
+	struct sensor_value pressure;
 	int ret = sensor_sample_fetch(weather);
 
 	if (ret < 0) {
@@ -339,7 +353,20 @@ static int read_weather(enum page page, unsigned int unit, page_rows rows)
 		return ret;
 	}
 	/* Zephyr's pressure channel reports kPa. Convert to Pa as the base unit. */
-	double pressure_pa = sensor_value_to_double(&pressure) * 1000.0;
+	*pressure_pa = sensor_value_to_double(&pressure) * 1000.0;
+	return 0;
+}
+
+static int read_weather(enum page page, unsigned int unit, page_rows rows)
+{
+	/* Environment adds temperature and humidity from the same BME280 sample. */
+	struct sensor_value temperature, humidity;
+	double pressure_pa;
+	int ret = read_pressure_pa(&pressure_pa);
+
+	if (ret < 0) {
+		return ret;
+	}
 
 	if (page == ALTITUDE) {
 		return format_altitude(pressure_pa, unit, rows);
@@ -521,6 +548,172 @@ static int read_gps(enum page page, unsigned int unit, page_rows rows)
 static bool sensor_disabled(const struct app_preferences *settings, enum app_sensor sensor)
 {
 	return (settings->disabled_sensors & BIT(sensor)) != 0;
+}
+
+static int read_barometric_elevation(double *altitude_m)
+{
+	if (!device_is_ready(weather)) {
+		return -ENODEV;
+	}
+	double pressure_pa;
+	int ret = read_pressure_pa(&pressure_pa);
+
+	if (ret < 0) {
+		return ret;
+	}
+	if (!isfinite(pressure_pa) || pressure_pa <= 0) {
+		return -ERANGE;
+	}
+	*altitude_m = elevation_barometric_altitude(pressure_pa,
+						  CONFIG_SENSOR_DISPLAY_SEA_LEVEL_PRESSURE_PA);
+	return 0;
+}
+
+static bool read_elevation_gps(struct elevation_gps_sample *sample)
+{
+	struct gnss_data data;
+
+	if (!se100_read_gps_sample(&data, &sample->received_at_ms) ||
+	    (data.info.fix_status != GNSS_FIX_STATUS_GNSS_FIX &&
+	     data.info.fix_status != GNSS_FIX_STATUS_DGNSS_FIX) ||
+	    data.info.satellites_cnt < ELEVATION_GPS_MIN_SATELLITES ||
+	    data.info.hdop == 0 || data.info.hdop > ELEVATION_GPS_MAX_HDOP) {
+		return false;
+	}
+	sample->altitude_m = data.nav_data.altitude / 1000.0;
+	return true;
+}
+
+static void poll_elevation(const struct app_preferences *settings)
+{
+	if (!elevation_session.running) {
+		return;
+	}
+	if (sensor_disabled(settings, APP_SENSOR_WEATHER)) {
+		elevation_pressure_gap(&elevation_session);
+		return;
+	}
+	int64_t now = k_uptime_get();
+
+	if (now < next_elevation_sample) {
+		return;
+	}
+	next_elevation_sample = now + ELEVATION_SAMPLE_MS;
+
+	double altitude_m;
+
+	elevation_pressure_error = read_barometric_elevation(&altitude_m);
+	if (elevation_pressure_error < 0) {
+		elevation_pressure_gap(&elevation_session);
+		return;
+	}
+	struct elevation_gps_sample gps;
+	bool have_gps = read_elevation_gps(&gps);
+
+	elevation_update(&elevation_session, altitude_m, now, have_gps ? &gps : NULL);
+}
+
+static void toggle_elevation(const struct app_preferences *settings)
+{
+	if (elevation_session.running) {
+		elevation_stop(&elevation_session);
+		return;
+	}
+	if (sensor_disabled(settings, APP_SENSOR_WEATHER)) {
+		return;
+	}
+	double altitude_m;
+
+	elevation_pressure_error = read_barometric_elevation(&altitude_m);
+	if (elevation_pressure_error == 0) {
+		int64_t now = k_uptime_get();
+
+		elevation_start(&elevation_session, altitude_m, now);
+		next_elevation_sample = now + ELEVATION_SAMPLE_MS;
+	}
+}
+
+static void suspend_walking_pedometer(void)
+{
+	if (walking_pedometer_enabled && lsm6ds3tr_set_pedometer(false) == 0) {
+		walking_pedometer_enabled = false;
+	}
+	walking_motion_gap(&walking);
+}
+
+static void poll_walking(const struct app_preferences *settings, int motion_status)
+{
+	int64_t now = k_uptime_get();
+
+	if ((!walking.running && !walking_pedometer_enabled) || now < next_walking_sample) {
+		return;
+	}
+	next_walking_sample = now + WALK_SAMPLE_MS;
+
+	if (!walking.running || motion_status < 0 || sensor_disabled(settings, APP_SENSOR_MOTION)) {
+		suspend_walking_pedometer();
+	} else {
+		uint16_t steps;
+
+		if (!walking_pedometer_enabled) {
+			walking_pedometer_enabled = lsm6ds3tr_set_pedometer(true) == 0;
+		}
+		if (walking_pedometer_enabled && lsm6ds3tr_read_steps(&steps) == 0) {
+			walking_step_sample(&walking, now, steps);
+		} else {
+			walking_motion_gap(&walking);
+		}
+	}
+	if (!walking.running) {
+		return;
+	}
+
+	struct gnss_data data;
+	int64_t received_at_ms;
+
+	if (se100_read_gps_sample(&data, &received_at_ms) && trip_fix_status(&data) == TRIP_GPS_READY) {
+		walking_gps_fix(&walking, received_at_ms, data.nav_data.speed);
+	} else {
+		walking_gps_gap(&walking);
+	}
+}
+
+static bool toggle_walking(const struct app_preferences *settings, int motion_status)
+{
+	if (walking.running) {
+		next_walking_sample = 0;
+		poll_walking(settings, motion_status);
+		walking_stop(&walking);
+		suspend_walking_pedometer();
+		return true;
+	}
+	if (motion_status < 0 || sensor_disabled(settings, APP_SENSOR_MOTION)) {
+		return false;
+	}
+	next_walking_sample = k_uptime_get();
+	walking_start(&walking, settings->walking_step_cm, next_walking_sample);
+	walking_step_save_failed = false;
+	return true;
+}
+
+static bool adjust_walking_step(uint16_t key, struct app_preferences *settings)
+{
+	if (walking.running) {
+		return false;
+	}
+	struct app_preferences updated = *settings;
+	int step_cm = settings->walking_step_cm + (key == INPUT_KEY_UP ? 1 : -1);
+
+	updated.walking_step_cm = CLAMP(step_cm, WALK_STEP_MIN_CM, WALK_STEP_MAX_CM);
+	int ret = app_settings_save(&updated);
+
+	walking_step_save_failed = ret < 0;
+	if (ret == 0) {
+		*settings = updated;
+	} else {
+		LOG_ERR("Walking step length save failed (%d)", ret);
+	}
+	return true;
 }
 
 static bool format_gps_time(const struct app_preferences *settings, const char *date_format,
@@ -825,20 +1018,27 @@ static int read_page(enum page page, unsigned int unit, struct app_preferences *
 	}
 }
 
-static const char *format_trip(bool gps_disabled, page_rows rows)
+static const char *gps_status_message(enum trip_gps_status status)
 {
-	static const char *const gps_labels[] = {
+	static const char *const messages[] = {
 		[TRIP_NO_GPS_DATA] = "No GPS data",
 		[TRIP_NO_GPS_FIX] = "No GPS fix",
 		[TRIP_WEAK_GPS_FIX] = "Weak GPS fix",
-		[TRIP_GPS_READY] = "Center Start",
+		[TRIP_GPS_READY] = NULL,
 	};
+
+	return messages[status];
+}
+
+static const char *format_trip(bool gps_disabled, page_rows rows)
+{
 	struct trip_stats stats = se100_read_trip();
 	bool ready = stats.gps_status == TRIP_GPS_READY;
 
 	if (!stats.started) {
 		snprintk(rows[0], sizeof(rows[0]), "%s",
-			 gps_disabled ? "GPS Disabled" : gps_labels[stats.gps_status]);
+			 gps_disabled ? "GPS Disabled" :
+			 ready ? "Center Start" : gps_status_message(stats.gps_status));
 		return "Trip";
 	}
 	if (stats.distance_m < 1000) {
@@ -870,24 +1070,19 @@ static const char *format_trip(bool gps_disabled, page_rows rows)
 	return ready ? "Trip Stopped" : "Trip Wait GPS";
 }
 
-static void format_tilt_compass(struct app_preferences *settings, int motion_status, page_rows rows)
+/* Return an OLED status message when a heading is unavailable. */
+static const char *read_tilt_heading(const struct app_preferences *settings, int motion_status,
+				     double *angle)
 {
 	if (sensor_disabled(settings, APP_SENSOR_MOTION) ||
 	    sensor_disabled(settings, APP_SENSOR_COMPASS)) {
-		snprintk(rows[0], sizeof(rows[0]), "%s",
-			 sensor_disabled(settings, APP_SENSOR_MOTION) ? "Motion Off" : "Compass Off");
-		return;
-	}
-	if (compass_cal.deadline != 0) {
-		read_compass_calibration(settings, TILT_CAL, rows);
-		return;
+		return sensor_disabled(settings, APP_SENSOR_MOTION) ? "Motion Off" : "Compass Off";
 	}
 
 	struct motion_reading motion;
 
 	if (motion_status < 0 || lsm6ds3tr_read(&motion) < 0) {
-		snprintk(rows[0], sizeof(rows[0]), "No motion data");
-		return;
+		return "No motion data";
 	}
 	double accel[3];
 	double rotation_squared = 0;
@@ -899,29 +1094,46 @@ static void format_tilt_compass(struct app_preferences *settings, int motion_sta
 		rotation_squared += motion.gyro_dps[axis] * motion.gyro_dps[axis];
 	}
 	if (rotation_squared > TILT_MAX_GYRO_DPS * TILT_MAX_GYRO_DPS) {
-		snprintk(rows[0], sizeof(rows[0]), "Hold steady");
-		return;
+		return "Hold steady";
 	}
 
 	double field[3];
 	int ret = se100_read_compass(field);
 
-	if (ret < 0) {
-		const char *message = "Compass error";
+	switch (ret) {
+	case 0:
+		break;
+	case -ENODEV:
+		return "No compass";
+	case -ERANGE:
+		return "Saturated";
+	default:
+		return "Compass error";
+	}
 
-		if (ret == -ENODEV) {
-			message = "No compass";
-		} else if (ret == -ERANGE) {
-			message = "Saturated";
-		}
-		snprintk(rows[0], sizeof(rows[0]), "%s", message);
+	switch (tilt_compass_heading(accel, field, &settings->tilt_compass, angle)) {
+	case 0:
+		return NULL;
+	case -ERANGE:
+		return "Too steep";
+	case -EAGAIN:
+		return "Hold steady";
+	default:
+		return "No heading";
+	}
+}
+
+static void format_tilt_compass(struct app_preferences *settings, int motion_status, page_rows rows)
+{
+	if (compass_cal.deadline != 0) {
+		read_compass_calibration(settings, TILT_CAL, rows);
 		return;
 	}
 
 	double angle;
+	const char *message = read_tilt_heading(settings, motion_status, &angle);
 
-	ret = tilt_compass_heading(accel, field, &settings->tilt_compass, &angle);
-	if (ret == 0) {
+	if (message == NULL) {
 		double degrees = compass_degrees(angle, settings->declination_minutes);
 		unsigned int heading = (unsigned int)(degrees + 0.5) % 360;
 
@@ -930,13 +1142,6 @@ static void format_tilt_compass(struct app_preferences *settings, int motion_sta
 		snprintk(rows[1], sizeof(rows[1]), "%s%s", compass_direction(degrees),
 			 tilt_compass_calibrated(&settings->tilt_compass) ? "" : " Uncal");
 	} else {
-		const char *message = "No heading";
-
-		if (ret == -ERANGE) {
-			message = "Too steep";
-		} else if (ret == -EAGAIN) {
-			message = "Hold steady";
-		}
 		snprintk(rows[0], sizeof(rows[0]), "%s", message);
 	}
 	const char *result = compass_cal.result[TILT_CAL];
@@ -944,27 +1149,158 @@ static void format_tilt_compass(struct app_preferences *settings, int motion_sta
 	snprintk(rows[2], sizeof(rows[2]), "%s", result ? result : "Center Cal");
 }
 
-static const char *format_fusion_tool(enum fusion_tool tool, struct app_preferences *settings,
-				      int motion_status, page_rows rows)
+static void format_return_to_start(const struct app_preferences *settings, int motion_status,
+				   page_rows rows, double *arrow)
 {
-	static const struct {
-		const char *heading;
-		const char *detail;
-	} placeholders[FUSION_TOOL_COUNT] = {
-		[FUSION_RETURN_TO_START] = {"Return to", "Start arrow"},
-		[FUSION_WALKING_DISTANCE] = {"Walking Dist", "GPS gaps"},
-	};
-
-	if (tool == FUSION_TRIP) {
-		return format_trip(sensor_disabled(settings, APP_SENSOR_GPS), rows);
+	if (sensor_disabled(settings, APP_SENSOR_GPS)) {
+		snprintk(rows[0], sizeof(rows[0]), "GPS Disabled");
+		return;
 	}
-	if (tool == FUSION_TILT_COMPASS) {
+	struct return_fix fix = se100_read_return_fix();
+
+	if (fix.gps_status != TRIP_GPS_READY) {
+		snprintk(rows[0], sizeof(rows[0]), "%s", gps_status_message(fix.gps_status));
+		return;
+	}
+	if (!return_position_valid(&fix.current)) {
+		snprintk(rows[0], sizeof(rows[0]), "Invalid GPS");
+		return;
+	}
+
+	snprintk(rows[2], sizeof(rows[2]), "Center Mark");
+	if (!fix.has_start) {
+		snprintk(rows[0], sizeof(rows[0]), "No start set");
+		return;
+	}
+
+	struct return_navigation target;
+
+	if (!return_navigation_from(&fix.current, &fix.start, &target)) {
+		snprintk(rows[0], sizeof(rows[0]), "Invalid start");
+		return;
+	}
+	if (target.distance_m < 1000) {
+		snprintk(rows[0], sizeof(rows[0]), "%.0f m", target.distance_m);
+	} else {
+		double km = target.distance_m / 1000;
+		int decimals = km < 99.99 ? 2 : (km < 999.9 ? 1 : 0);
+
+		snprintk(rows[0], sizeof(rows[0]), "%.*f km", decimals, km);
+	}
+	if (target.distance_m <= RETURN_NEAR_START_M) {
+		snprintk(rows[1], sizeof(rows[1]), "Near start");
+		return;
+	}
+	if (!target.bearing_valid) {
+		snprintk(rows[1], sizeof(rows[1]), "No bearing");
+		return;
+	}
+
+	double magnetic_angle;
+	const char *message = read_tilt_heading(settings, motion_status, &magnetic_angle);
+	unsigned int bearing = (unsigned int)(compass_degrees(target.bearing_rad, 0) + 0.5) % 360;
+
+	snprintk(rows[1], sizeof(rows[1]), "Brg %03u", bearing);
+	if (message != NULL) {
+		snprintk(rows[2], sizeof(rows[2]), "%s", message);
+		return;
+	}
+
+	double heading = compass_degrees(magnetic_angle, settings->declination_minutes) * RAD_PER_DEG;
+
+	*arrow = target.bearing_rad - heading;
+	if (!tilt_compass_calibrated(&settings->tilt_compass)) {
+		snprintk(rows[2], sizeof(rows[2]), "Compass Uncal");
+	}
+}
+
+static const char *format_elevation(const struct app_preferences *settings, page_rows rows)
+{
+	bool weather_off = sensor_disabled(settings, APP_SENSOR_WEATHER);
+	const struct elevation *session = &elevation_session;
+	const char *pressure_message = NULL;
+
+	if (weather_off) {
+		pressure_message = "Weather Off";
+	} else if (elevation_pressure_error < 0 || !device_is_ready(weather)) {
+		pressure_message = "No pressure";
+	}
+	if (!session->started) {
+		snprintk(rows[0], sizeof(rows[0]), "%s", pressure_message ? pressure_message : "Center Start");
+		if (pressure_message != NULL && !weather_off) {
+			snprintk(rows[1], sizeof(rows[1]), "Center Retry");
+		}
+		return "Elevation";
+	}
+
+	snprintk(rows[0], sizeof(rows[0]), "Gain %.0f m", session->gain_m);
+	snprintk(rows[1], sizeof(rows[1]), "Loss %.0f m", session->loss_m);
+	if (session->running && (!session->has_pressure || pressure_message != NULL)) {
+		snprintk(rows[2], sizeof(rows[2]), "%s", pressure_message ? pressure_message : "Wait pressure");
+		return "Elev Paused";
+	}
+	snprintk(rows[2], sizeof(rows[2]), "Alt %.0f m", session->barometric_m + session->gps_offset_m);
+	if (session->running) {
+		return "Elev Running";
+	}
+	return elevation_pressure_error < 0 ? "Elev No Press" : "Elev Stopped";
+}
+
+static const char *format_walking(const struct app_preferences *settings, int motion_status,
+				  page_rows rows)
+{
+	bool motion_off = sensor_disabled(settings, APP_SENSOR_MOTION);
+
+	if (!walking.started) {
+		const char *status = "Center Start";
+
+		if (motion_off) {
+			status = "Motion Off";
+		} else if (motion_status < 0) {
+			status = "No motion data";
+		}
+		snprintk(rows[0], sizeof(rows[0]), "%s", status);
+		snprintk(rows[1], sizeof(rows[1]), "Step %u cm", (unsigned int)settings->walking_step_cm);
+		snprintk(rows[2], sizeof(rows[2]), "Up/Down Set");
+		return walking_step_save_failed ? "Save failed" : "Walking Dist";
+	}
+
+	double estimated_m = (double)walking.estimated_steps * walking.step_length_cm / 100.0;
+
+	snprintk(rows[0], sizeof(rows[0]), "Dist %.0f m", walking.gps_distance_m + estimated_m);
+	snprintk(rows[1], sizeof(rows[1]), "Steps %u", walking.steps);
+	if (!walking.running) {
+		snprintk(rows[2], sizeof(rows[2]), "Step %u cm", (unsigned int)settings->walking_step_cm);
+		return walking_step_save_failed ? "Save failed" : "Walk Stopped";
+	}
+
+	if (!walking.gps_active && !walking.motion_ready) {
+		snprintk(rows[2], sizeof(rows[2]), "%s", motion_off ? "Motion Off" : "No motion data");
+		return "Walk Paused";
+	}
+	snprintk(rows[2], sizeof(rows[2]), "Est %.0f m", estimated_m);
+	return walking.gps_active ? "Walk GPS" : "Walk Steps";
+}
+
+static const char *format_fusion_tool(enum fusion_tool tool, struct app_preferences *settings,
+				      int motion_status, page_rows rows, double *arrow)
+{
+	switch (tool) {
+	case FUSION_TRIP:
+		return format_trip(sensor_disabled(settings, APP_SENSOR_GPS), rows);
+	case FUSION_TILT_COMPASS:
 		format_tilt_compass(settings, motion_status, rows);
 		return "Tilt Compass";
+	case FUSION_RETURN_TO_START:
+		format_return_to_start(settings, motion_status, rows, arrow);
+		return "Return Start";
+	case FUSION_ELEVATION:
+		return format_elevation(settings, rows);
+	case FUSION_WALKING_DISTANCE:
+		return format_walking(settings, motion_status, rows);
+	default:
+		return "Sensor Fusion";
 	}
-	snprintk(rows[0], sizeof(rows[0]), "%s", placeholders[tool].detail);
-	snprintk(rows[1], sizeof(rows[1]), "Coming soon");
-	return placeholders[tool].heading;
 }
 
 static void format_settings(const struct navigation *nav, const struct app_preferences *settings,
@@ -1022,7 +1358,24 @@ static void draw_text_row(const char *text, int16_t y)
 	}
 }
 
-static void draw_screen(const char *heading, const char *const rows[3])
+static void draw_return_arrow(double angle)
+{
+	/* Leave eight text columns to the left and the last text row below. */
+	const int center_x = 104, center_y = 32;
+	double x = sin(angle), y = -cos(angle);
+	struct cfb_position tip = {center_x + lround(14 * x), center_y + lround(14 * y)};
+	struct cfb_position tail = {center_x - lround(13 * x), center_y - lround(13 * y)};
+	struct cfb_position left = {center_x + lround(4 * x + 7 * y),
+				    center_y + lround(4 * y - 7 * x)};
+	struct cfb_position right = {center_x + lround(4 * x - 7 * y),
+				     center_y + lround(4 * y + 7 * x)};
+
+	cfb_draw_line(oled, &tail, &tip);
+	cfb_draw_line(oled, &left, &tip);
+	cfb_draw_line(oled, &right, &tip);
+}
+
+static void draw_screen(const char *heading, const char *const rows[3], double arrow)
 {
 	/* Clear and draw in RAM first. Inverting the title band puts dark text
 	 * on a bright background. Finalize sends the completed frame over I2C.
@@ -1034,6 +1387,9 @@ static void draw_screen(const char *heading, const char *const rows[3])
 		if (rows[i] != NULL) {
 			draw_text_row(rows[i], (i + 1) * FONT_HEIGHT);
 		}
+	}
+	if (isfinite(arrow)) {
+		draw_return_arrow(arrow);
 	}
 
 	flush_screen();
@@ -1209,7 +1565,7 @@ static bool navigate_settings(uint16_t key, struct navigation *nav, struct app_p
 }
 
 static bool navigate(uint16_t key, struct navigation *nav, struct app_preferences *settings,
-		     bool display_ready)
+		     bool display_ready, int motion_status)
 {
 	struct display_preferences *preferences = &settings->display;
 
@@ -1329,7 +1685,7 @@ static bool navigate(uint16_t key, struct navigation *nav, struct app_preference
 	case INPUT_KEY_UP:
 	case INPUT_KEY_DOWN: {
 		if (fusion_view) {
-			return false;
+			return nav->fusion_tool == FUSION_WALKING_DISTANCE && adjust_walking_step(key, settings);
 		}
 		unsigned int count = unit_counts[*page];
 
@@ -1343,6 +1699,17 @@ static bool navigate(uint16_t key, struct navigation *nav, struct app_preference
 			if (nav->fusion_tool == FUSION_TRIP) {
 				se100_toggle_trip();
 				return true;
+			}
+			if (nav->fusion_tool == FUSION_RETURN_TO_START) {
+				se100_mark_start();
+				return true;
+			}
+			if (nav->fusion_tool == FUSION_ELEVATION) {
+				toggle_elevation(settings);
+				return true;
+			}
+			if (nav->fusion_tool == FUSION_WALKING_DISTANCE) {
+				return toggle_walking(settings, motion_status);
 			}
 			if (nav->fusion_tool == FUSION_TILT_COMPASS &&
 			    !sensor_disabled(settings, APP_SENSOR_MOTION) &&
@@ -1421,9 +1788,12 @@ int main(void)
 		int64_t next_refresh = k_uptime_get() + refresh_ms;
 		const char *heading = "Menu";
 		const char *large_direction = NULL;
+		double return_arrow = NAN;
 		page_rows rows = {0};
 
 		se100_poll_gps();
+		poll_elevation(&settings);
+		poll_walking(&settings, motion_status);
 		if (nav.reset_confirm) {
 			heading = "Reset";
 			snprintk(rows[0], sizeof(rows[0]), "%s", nav.reset_failed ? "Reset failed" : "Settings?");
@@ -1457,9 +1827,9 @@ int main(void)
 				snprintk(rows[2], sizeof(rows[2]), "L/R:Timezone");
 			}
 		} else if (preferences->data_view == MENU_SENSOR_FUSION) {
-			heading = format_fusion_tool(nav.fusion_tool, &settings, motion_status, rows);
-			if ((nav.fusion_tool == FUSION_TRIP || nav.fusion_tool == FUSION_TILT_COMPASS) &&
-			    k_uptime_get() >= next_log) {
+			heading = format_fusion_tool(nav.fusion_tool, &settings, motion_status, rows,
+						     &return_arrow);
+			if (k_uptime_get() >= next_log) {
 				LOG_INF("%s | %s | %s | %s", heading, rows[0], rows[1], rows[2]);
 				next_log = k_uptime_get() + SERIAL_LOG_MS;
 			}
@@ -1499,15 +1869,21 @@ int main(void)
 		} else if (display_ready) {
 			const char *lines[] = {rows[0], rows[1], rows[2]};
 
-			draw_screen(heading, lines);
+			draw_screen(heading, lines, return_arrow);
 		}
 
 		/* Redraw immediately after a menu, page, or unit change. */
 		uint16_t key;
 
-		while (k_uptime_get() < next_refresh &&
-		       k_msgq_get(&bonnet_presses, &key, K_TIMEOUT_ABS_MS(next_refresh)) == 0) {
-			if (navigate(key, &nav, &settings, display_ready)) {
+		while (k_uptime_get() < next_refresh) {
+			poll_walking(&settings, motion_status);
+			int64_t deadline = walking.running ? MIN(next_refresh, next_walking_sample) :
+					   next_refresh;
+
+			if (k_msgq_get(&bonnet_presses, &key, K_TIMEOUT_ABS_MS(deadline)) != 0) {
+				continue;
+			}
+			if (navigate(key, &nav, &settings, display_ready, motion_status)) {
 				if (!nav.reset_confirm && !nav.settings_open) {
 					int ret = app_settings_save(&settings);
 
