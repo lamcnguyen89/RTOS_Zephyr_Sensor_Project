@@ -39,6 +39,16 @@ enum app_sensor {
 	APP_SENSOR_COUNT,
 };
 
+/* These indices are stored in settings.bin. */
+enum fusion_tool {
+	FUSION_TRIP,
+	FUSION_TILT_COMPASS,
+	FUSION_RETURN_TO_START,
+	FUSION_ELEVATION,
+	FUSION_WALKING_DISTANCE,
+	FUSION_TOOL_COUNT,
+};
+
 #define TIME_ZONE_MIN_MINUTES (-12 * 60)
 #define TIME_ZONE_MAX_MINUTES (14 * 60)
 #define TIME_ZONE_STEP_MINUTES 15
@@ -71,6 +81,7 @@ struct app_preferences {
 	uint8_t disabled_sensors;
 	struct tilt_compass_calibration tilt_compass;
 	uint8_t walking_step_cm;
+	uint8_t fusion_units[FUSION_TOOL_COUNT];
 };
 
 int app_settings_load(struct app_preferences *preferences);

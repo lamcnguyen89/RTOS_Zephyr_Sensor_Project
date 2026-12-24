@@ -34,19 +34,22 @@ struct settings_record {
 	uint8_t tilt_offsets[3][4];
 	uint8_t tilt_radii[3][4];
 	uint8_t walking_step_cm;
+	uint8_t fusion_units[FUSION_TOOL_COUNT];
 };
 
 #define SETTINGS_V2_SIZE offsetof(struct settings_record, declination_minutes)
 #define SETTINGS_V3_SIZE offsetof(struct settings_record, disabled_sensors)
 #define SETTINGS_V4_SIZE offsetof(struct settings_record, tilt_offsets)
 #define SETTINGS_V5_SIZE offsetof(struct settings_record, walking_step_cm)
+#define SETTINGS_V6_SIZE offsetof(struct settings_record, fusion_units)
 
 static const uint8_t file_version_v1[] = {'S', 'D', 'S', 1};
 static const uint8_t file_version_v2[] = {'S', 'D', 'S', 2};
 static const uint8_t file_version_v3[] = {'S', 'D', 'S', 3};
 static const uint8_t file_version_v4[] = {'S', 'D', 'S', 4};
 static const uint8_t file_version_v5[] = {'S', 'D', 'S', 5};
-static const uint8_t file_version[] = {'S', 'D', 'S', 6};
+static const uint8_t file_version_v6[] = {'S', 'D', 'S', 6};
+static const uint8_t file_version[] = {'S', 'D', 'S', 7};
 static const struct app_preferences defaults = {
 	.display = {.data_view = MENU_ENVIRONMENT, .environment_page = WEATHER, .gps_page = GPS_POSITION},
 	.walking_step_cm = WALK_STEP_DEFAULT_CM,
@@ -110,6 +113,7 @@ static struct settings_record encode(const struct app_preferences *preferences)
 	};
 
 	memcpy(record.base.version, file_version, sizeof(file_version));
+	memcpy(record.fusion_units, preferences->fusion_units, sizeof(record.fusion_units));
 	for (size_t axis = 0; axis < 2; axis++) {
 		sys_put_le32((uint32_t)preferences->compass.offset[axis], record.base.offsets[axis]);
 		sys_put_le32((uint32_t)preferences->compass.radius[axis], record.base.radii[axis]);
@@ -176,7 +180,8 @@ static ssize_t read_settings(struct settings_record *record)
 		return ret;
 	}
 	if (entry.type != FS_DIR_ENTRY_FILE ||
-	    (entry.size != sizeof(*record) && entry.size != SETTINGS_V5_SIZE &&
+	    (entry.size != sizeof(*record) && entry.size != SETTINGS_V6_SIZE &&
+	     entry.size != SETTINGS_V5_SIZE &&
 	     entry.size != SETTINGS_V4_SIZE &&
 	     entry.size != SETTINGS_V3_SIZE &&
 	     entry.size != SETTINGS_V2_SIZE &&
@@ -246,10 +251,12 @@ int app_settings_load(struct app_preferences *preferences)
 			 memcmp(common->version, file_version_v4, sizeof(file_version_v4)) == 0;
 	bool version_5 = len == SETTINGS_V5_SIZE &&
 			 memcmp(common->version, file_version_v5, sizeof(file_version_v5)) == 0;
-	bool version_6 = len == sizeof(record) &&
+	bool version_6 = len == SETTINGS_V6_SIZE &&
+			 memcmp(common->version, file_version_v6, sizeof(file_version_v6)) == 0;
+	bool version_7 = len == sizeof(record) &&
 			 memcmp(common->version, file_version, sizeof(file_version)) == 0;
 
-	if ((!version_1 && !version_2 && !version_3 && !version_4 && !version_5 && !version_6) ||
+	if ((!version_1 && !version_2 && !version_3 && !version_4 && !version_5 && !version_6 && !version_7) ||
 	    !display_valid(&common->display) || (record.disabled_sensors & ~BIT_MASK(APP_SENSOR_COUNT))) {
 		return -EINVAL;
 	}
@@ -286,8 +293,9 @@ int app_settings_load(struct app_preferences *preferences)
 	if (record.walking_step_cm >= WALK_STEP_MIN_CM && record.walking_step_cm <= WALK_STEP_MAX_CM) {
 		preferences->walking_step_cm = record.walking_step_cm;
 	}
+	memcpy(preferences->fusion_units, record.fusion_units, sizeof(record.fusion_units));
 	last_saved = record;
-	return version_6 ? 0 : app_settings_save(preferences);
+	return version_7 ? 0 : app_settings_save(preferences);
 }
 
 int app_settings_reset(struct app_preferences *preferences)

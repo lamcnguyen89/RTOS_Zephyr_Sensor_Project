@@ -72,6 +72,17 @@ on a fresh install or after an upgrade from firmware without sensor toggles.
 
 ## Sensor Fusion
 
+Press **Up / Down** to cycle the units for the current tool. Each tool saves
+its own selection.
+
+| Tool | Display options |
+| --- | --- |
+| Trip | Meters/kilometers and km/h, or feet/miles and mph |
+| Tilt Compass | Degrees, radians, or cardinal direction |
+| Return Start | Meters/kilometers or feet/miles. Bearing is shown in degrees. |
+| Elevation | Meters or feet |
+| Walking Distance | Meters/kilometers or feet/miles |
+
 Open **Sensor Fusion** to see **Trip**. Wait for **Center Start**, then press
 the joystick **Center** to begin. The trip uses the SE100's ground speed and
 requires a current GPS fix with HDOP of 5.0 or better.
@@ -93,10 +104,10 @@ usable GPS updates.
 ### Tilt-compensated compass
 
 From **Sensor Fusion → Trip**, press **Right** once to open **Tilt Compass**.
-Enable **Motion** and **Compass** in Settings. The page shows heading in degrees
-and a cardinal direction. It applies the saved magnetic declination from
-**GPS/Compass → Compass → Declination** and labels the heading **True** when a
-nonzero correction is set.
+Enable **Motion** and **Compass** in Settings. After calibration, the heading
+fills the OLED. Press **Center** to recalibrate. The compass applies the saved
+magnetic declination from **GPS/Compass → Compass → Declination**. The numeric
+views show **True** when a nonzero correction is set.
 
 1. Secure the SE100 and the motion sensor to the same assembly so they tilt
    together. The default assumes the two sensors' X, Y, and Z axes point in the
@@ -138,7 +149,7 @@ are still shown when a usable fix is available.
 
 From **Trip**, press **Right** three times to open **Elevation**. Enable
 **Weather** in Settings, then press **Center** to start measuring. The page
-shows cumulative **Gain**, cumulative **Loss**, and current **Alt** in meters.
+shows cumulative **Gain**, cumulative **Loss**, and current **Alt**.
 Press **Center** again to stop and keep the totals. Starting another elevation
 session clears those totals. Elevation has its own start and stop controls and
 continues measuring while you use other pages. Totals are kept for the current
@@ -160,13 +171,14 @@ in Settings. GPS is optional and may be off for the entire walk.
   walk clears the totals. The tracker runs while you use other pages.
 - **Walk GPS** uses ground speed between usable GPS fixes. **Walk Steps** uses
   the motion sensor's step count and your step length during GPS gaps or while
-  GPS is disabled. The meter total includes both sources, and **Est** shows
+  GPS is disabled. The distance total includes both sources, and **Est** shows
   the step-based portion while tracking. GPS recovery starts a new measured
   interval at the first good fix.
 - The default step length is **70 cm per step**. To calibrate, measure the
   distance you cover over 20 or more normal steps and divide by the step
-  count. With walking stopped, set that length using **Up / Down** in 1 cm
-  increments. The app saves it in `/prefs/settings.bin`.
+  count. With walking stopped, open **Settings → Walk Step** and use **Up / Down**
+  to adjust in 1 cm increments. Press **Center** or **A** to go back. The app
+  saves the step length in `/prefs/settings.bin`.
 
 Carry the sensor close to your body and use a continuous walking pace. The
 pedometer looks for consecutive steps, so very short bouts can be missed.
