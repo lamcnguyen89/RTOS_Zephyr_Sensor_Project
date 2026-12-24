@@ -26,20 +26,19 @@ set up for this project, run only the second command. [Full installation guide](
 - **B** opens the menu. Its first row scrolls the configured GPS time and date
   (for example, `23-Dec-2026`) on one line. Pressing **Center** on that row has no action.
   **Up / Down** highlight **Set Time**, **Environment**,
-  **GPS/Compass**, **Invert OLED**, or **Reset**. Press the joystick
+  **GPS/Compass**, **Sensor Fusion**, **Settings**, or **Reset**. Press the joystick
   **Center** to select.
 - **A** goes back from a sensor page to the menu. Press **A** again to return
   to Environment. If you opened the menu with **B**, **A** dismisses it and
   resumes the page you were viewing.
-- **Invert OLED** switches the colors immediately and leaves the menu open.
-  The setting applies to every screen and survives power cycles.
 - On a sensor screen, **Left / Right** cycle through that group's pages.
   **Up / Down** cycle through the active page's units or options. The ESP32
-  saves each page's units and the last page in each group. Powering it back on
-  restores the last selected group and page.
+  saves the active group, each page's units, and the last page in Environment
+  and GPS/Compass. Sensor Fusion opens on Trip.
 - **Reset** opens a confirmation screen. Press **Center** again to
   erase the saved settings and return to Environment with the default colors
-  and units. Press **A** to cancel. Reset also clears compass calibration.
+  and units. Press **A** to cancel. Reset enables every sensor and clears
+  compass calibration.
 
 | Page, in Right button order | Default | Other units |
 | --- | --- | --- |
@@ -48,6 +47,46 @@ set up for this project, run only the second command. [Full installation guide](
 | Light & prox | Lux and raw proximity (0–2047 counts) | Foot-candles and the same proximity counts |
 | Accel | g | m/s² or ft/s² |
 | Gyro | Degrees per second | Radians per second or revolutions per minute |
+
+## Settings
+
+Press **B**, highlight **Settings**, and press **Center**. Use **Up / Down** to
+highlight an option and **Center** to toggle it. Press **A** to return to the
+main menu.
+
+- **OLED Inv** switches the colors on every screen.
+- **Weather** controls temperature, humidity, pressure, and estimated altitude.
+  **Light** controls ambient light and proximity. **Motion** controls the
+  accelerometer and gyroscope.
+- **GPS** controls GPS position, speed, time, and Trip measurements. Turning GPS
+  off during a trip keeps its totals and treats the disabled period as a gap.
+  **Compass** controls heading and magnetic field readings.
+
+These toggles control which readings the firmware uses. Disabled sensor pages
+show **Sensor Off**. The app saves toggles in `/prefs/settings.bin` on the
+ESP32's LittleFS partition, along with the last selected view, units, compass
+calibration and declination, and clock preferences. All sensors start enabled
+on a fresh install or after an upgrade from firmware without sensor toggles.
+
+## Sensor Fusion
+
+Open **Sensor Fusion** to see **Trip**. Wait for **Center Start**, then press
+the joystick **Center** to begin. The trip uses the SE100's ground speed and
+requires a current GPS fix with HDOP of 5.0 or better.
+
+- **Dist** is tracked ground distance in meters or kilometers. **Avg** is
+  average speed over the whole trip, including stops. **Mov** is average
+  speed while moving. Speeds below 0.5 m/s count as stopped.
+- Press **Center** again to stop and keep the totals on screen. The next
+  start clears the totals. Trip data is stored in RAM for the current power
+  session.
+- Use **Left / Right** to cycle through Trip, Tilt-compensated Compass, Return
+  to Start Arrow, and Walking Distance During GPS Gaps. The last three pages
+  are placeholders. Tracking continues while you use other pages or the menu.
+
+**Trip GPS Gap** means the GPS signal or fix quality dropped. Elapsed time
+keeps counting, and distance and moving time resume once there are consecutive
+usable GPS updates.
 
 ## GPS and compass pages
 
@@ -99,14 +138,6 @@ radians). Use `0°00′` for magnetic north. [NOAA magnetic declination guide](h
    did not cover enough of the turn. Canceling or retrying keeps any earlier
    calibration. **Cal RAM only** means the new calibration could only be applied
    for the current session. A saved calibration applies to the heading after restart.
-
-### Settings storage
-
-The app loads `/prefs/settings.bin` at startup. This versioned binary file
-in the ESP32's LittleFS partition stores OLED inversion, each page's units,
-the last selected view, compass calibration and declination, and the clock
-format and UTC offset. On upgrade, the app imports settings saved by the previous
-firmware.
 
 ## GPS Time
 

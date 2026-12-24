@@ -26,6 +26,8 @@ LOG_MODULE_REGISTER(sensor_display, LOG_LEVEL_INF);
 #define FONT_HEIGHT 16
 #define SCREEN_WIDTH 128
 #define SCREEN_HEIGHT 64
+#define TEXT_COLUMNS (SCREEN_WIDTH / FONT_WIDTH)
+#define COMPACT_TEXT_COLUMNS ((SCREEN_WIDTH - 2) / (FONT_WIDTH - 1))
 #define REFRESH_MS 500
 #define SERIAL_LOG_MS 4000
 #define OLED_RETRY_MS 1000
@@ -114,8 +116,7 @@ static const unsigned int unit_counts[PAGE_COUNT] = {
 	[MAGNETIC_FIELD] = 2,
 };
 
-/* Each value row holds up to 12 characters plus the terminating null byte. */
-typedef char page_rows[3][SCREEN_WIDTH / FONT_WIDTH + 1];
+typedef char page_rows[3][COMPACT_TEXT_COLUMNS + 1];
 
 /* Keep menu order independent of the option IDs saved in settings.bin. */
 static const struct {
@@ -126,8 +127,41 @@ static const struct {
 	{MENU_TIME, "Set Time"},
 	{MENU_ENVIRONMENT, "Environment"},
 	{MENU_GPS_COMPASS, "GPS/Compass"},
-	{MENU_INVERT, "Invert OLED"},
+	{MENU_SENSOR_FUSION, "Sensor Fusion"},
+	{MENU_SETTINGS, "Settings"},
 	{MENU_RESET_SETTINGS, "Reset"},
+};
+
+static const struct {
+	enum app_sensor sensor;
+	const char *label;
+} settings_items[] = {
+	{APP_SENSOR_COUNT, "OLED Inv"},
+	{APP_SENSOR_WEATHER, "Weather"},
+	{APP_SENSOR_LIGHT, "Light"},
+	{APP_SENSOR_MOTION, "Motion"},
+	{APP_SENSOR_GPS, "GPS"},
+	{APP_SENSOR_COMPASS, "Compass"},
+};
+
+static const enum app_sensor page_sensors[PAGE_COUNT] = {
+	[WEATHER] = APP_SENSOR_WEATHER,
+	[ALTITUDE] = APP_SENSOR_WEATHER,
+	[LIGHT] = APP_SENSOR_LIGHT,
+	[ACCEL] = APP_SENSOR_MOTION,
+	[GYRO] = APP_SENSOR_MOTION,
+	[GPS_POSITION] = APP_SENSOR_GPS,
+	[GPS_MOTION] = APP_SENSOR_GPS,
+	[COMPASS] = APP_SENSOR_COMPASS,
+	[MAGNETIC_FIELD] = APP_SENSOR_COMPASS,
+};
+
+enum fusion_tool {
+	FUSION_TRIP,
+	FUSION_TILT_COMPASS,
+	FUSION_RETURN_TO_START,
+	FUSION_WALKING_DISTANCE,
+	FUSION_TOOL_COUNT,
 };
 
 enum declination_step {
@@ -138,11 +172,15 @@ enum declination_step {
 
 struct navigation {
 	bool menu_open;
+	bool settings_open;
+	bool settings_save_failed;
 	bool timezone_open;
 	bool reset_confirm;
 	bool reset_failed;
 	size_t selection;
+	size_t settings_selection;
 	int64_t menu_opened_at;
+	enum fusion_tool fusion_tool;
 	enum declination_step declination_step;
 	bool declination_west;
 	int declination_magnitude;
@@ -456,15 +494,22 @@ static int read_gps(enum page page, unsigned int unit, page_rows rows)
 }
 
 
-static bool format_gps_time(const struct time_preferences *preferences, const char *date_format,
+static bool sensor_disabled(const struct app_preferences *settings, enum app_sensor sensor)
+{
+	return (settings->disabled_sensors & BIT(sensor)) != 0;
+}
+
+static bool format_gps_time(const struct app_preferences *settings, const char *date_format,
 			    page_rows rows)
 {
+	const struct time_preferences *preferences = &settings->time;
 	struct gnss_data data;
+	bool disabled = sensor_disabled(settings, APP_SENSOR_GPS);
 
-	if (!se100_read_gps(&data) || data.info.fix_status == GNSS_FIX_STATUS_NO_FIX ||
+	if (disabled || !se100_read_gps(&data) || data.info.fix_status == GNSS_FIX_STATUS_NO_FIX ||
 	    data.utc.month < 1 || data.utc.month > 12 ||
 	    data.utc.month_day < 1 || data.utc.month_day > 31) {
-		snprintk(rows[0], sizeof(rows[0]), "No GPS time");
+		snprintk(rows[0], sizeof(rows[0]), "%s", disabled ? "GPS Disabled" : "No GPS time");
 		if (date_format != NULL) {
 			snprintk(rows[1], sizeof(rows[1]), "%u-hour", preferences->twelve_hour ? 12U : 24U);
 		}
@@ -491,16 +536,20 @@ static bool format_gps_time(const struct time_preferences *preferences, const ch
 	return true;
 }
 
-static void format_menu_clock(const struct time_preferences *preferences, int64_t elapsed,
+static void format_menu_clock(const struct app_preferences *settings, int64_t elapsed,
 			      char marker, char *row, size_t size)
 {
+	if (sensor_disabled(settings, APP_SENSOR_GPS)) {
+		snprintk(row, size, "%cGPS Disabled", marker);
+		return;
+	}
 	page_rows clock = {0};
 	char text[sizeof(clock[0]) + sizeof(clock[1])];
-	bool have_time = format_gps_time(preferences, "%d-%b-%Y", clock);
+	bool have_time = format_gps_time(settings, "%d-%b-%Y", clock);
 
 	snprintk(text, sizeof(text), "%s%s%s", clock[0], have_time ? " " : "",
 		 have_time ? clock[1] : "");
-	size_t visible = size - 2; /* Leave space for the selection marker and terminator. */
+	size_t visible = MIN(size - 2, TEXT_COLUMNS - 1); /* Leave space for the marker. */
 	size_t length = strlen(text);
 	size_t offset = 0;
 
@@ -514,12 +563,12 @@ static void format_menu_clock(const struct time_preferences *preferences, int64_
 	snprintk(row, size, "%c%.*s", marker, (int)visible, text + offset);
 }
 
-static void format_timezone(const struct time_preferences *preferences, page_rows rows)
+static void format_timezone(const struct app_preferences *settings, page_rows rows)
 {
-	int offset = preferences->utc_offset_minutes;
+	int offset = settings->time.utc_offset_minutes;
 	unsigned int magnitude = offset < 0 ? -offset : offset;
 
-	format_gps_time(preferences, NULL, rows);
+	format_gps_time(settings, NULL, rows);
 	snprintk(rows[1], sizeof(rows[1]), "UTC%c%02u:%02u", offset < 0 ? '-' : '+',
 		 magnitude / 60, magnitude % 60);
 	snprintk(rows[2], sizeof(rows[2]), "Center:Time");
@@ -725,6 +774,89 @@ static int read_page(enum page page, unsigned int unit, struct app_preferences *
 	}
 }
 
+static const char *format_trip(bool gps_disabled, page_rows rows)
+{
+	static const char *const gps_labels[] = {
+		[TRIP_NO_GPS_DATA] = "No GPS data",
+		[TRIP_NO_GPS_FIX] = "No GPS fix",
+		[TRIP_WEAK_GPS_FIX] = "Weak GPS fix",
+		[TRIP_GPS_READY] = "Center Start",
+	};
+	struct trip_stats stats = se100_read_trip();
+	bool ready = stats.gps_status == TRIP_GPS_READY;
+
+	if (!stats.started) {
+		snprintk(rows[0], sizeof(rows[0]), "%s",
+			 gps_disabled ? "GPS Disabled" : gps_labels[stats.gps_status]);
+		return "Trip";
+	}
+	if (stats.distance_m < 1000) {
+		snprintk(rows[0], sizeof(rows[0]), "Dist %.0f m", stats.distance_m);
+	} else {
+		int decimals = stats.distance_m < 999000 ? 2 : 0;
+
+		snprintk(rows[0], sizeof(rows[0]), "Dist %.*f km", decimals,
+			 stats.distance_m / 1000);
+	}
+	if (stats.elapsed_ms > 0) {
+		snprintk(rows[1], sizeof(rows[1]), "Avg %.1f km/h",
+			 stats.distance_m * 3600 / stats.elapsed_ms);
+	} else {
+		snprintk(rows[1], sizeof(rows[1]), "Avg -- km/h");
+	}
+	if (stats.moving_ms > 0) {
+		snprintk(rows[2], sizeof(rows[2]), "Mov %.1f km/h",
+			 stats.distance_m * 3600 / stats.moving_ms);
+	} else {
+		snprintk(rows[2], sizeof(rows[2]), "Mov -- km/h");
+	}
+	if (gps_disabled) {
+		return "Trip GPS Off";
+	}
+	if (stats.running) {
+		return ready ? "Trip Running" : "Trip GPS Gap";
+	}
+	return ready ? "Trip Stopped" : "Trip Wait GPS";
+}
+
+static const char *format_fusion_tool(enum fusion_tool tool, const struct app_preferences *settings,
+				      page_rows rows)
+{
+	static const struct {
+		const char *heading;
+		const char *detail;
+	} placeholders[FUSION_TOOL_COUNT] = {
+		[FUSION_TILT_COMPASS] = {"Tilt-comp.", "Compass"},
+		[FUSION_RETURN_TO_START] = {"Return to", "Start arrow"},
+		[FUSION_WALKING_DISTANCE] = {"Walking Dist", "GPS gaps"},
+	};
+
+	if (tool == FUSION_TRIP) {
+		return format_trip(sensor_disabled(settings, APP_SENSOR_GPS), rows);
+	}
+	snprintk(rows[0], sizeof(rows[0]), "%s", placeholders[tool].detail);
+	snprintk(rows[1], sizeof(rows[1]), "Coming soon");
+	return placeholders[tool].heading;
+}
+
+static void format_settings(const struct navigation *nav, const struct app_preferences *settings,
+			    page_rows rows)
+{
+	size_t visible_items = 3;
+	size_t selection = nav->settings_selection;
+	size_t first = selection < visible_items ? 0 : selection + 1 - visible_items;
+
+	for (size_t i = 0; i < visible_items; i++) {
+		size_t item = first + i;
+		enum app_sensor sensor = settings_items[item].sensor;
+		bool on = sensor == APP_SENSOR_COUNT ? settings->display.inverted :
+			  !sensor_disabled(settings, sensor);
+
+		snprintk(rows[i], sizeof(rows[i]), "%c%-8s %s", item == selection ? '>' : ' ',
+			 settings_items[item].label, on ? "On" : "Off");
+	}
+}
+
 static void flush_screen(void)
 {
 	static bool screen_on;
@@ -750,17 +882,29 @@ static void flush_screen(void)
 	previous_error = ret;
 }
 
+static void draw_text_row(const char *text, int16_t y)
+{
+	if (strlen(text) > TEXT_COLUMNS) {
+		/* Fit the full Sensor Fusion menu label and its selection marker. */
+		cfb_set_kerning(oled, -1);
+		cfb_draw_text(oled, text, 1, y);
+		cfb_set_kerning(oled, 0);
+	} else {
+		cfb_draw_text(oled, text, 4, y);
+	}
+}
+
 static void draw_screen(const char *heading, const char *const rows[3])
 {
 	/* Clear and draw in RAM first. Inverting the title band puts dark text
 	 * on a bright background. Finalize sends the completed frame over I2C.
 	 */
 	cfb_framebuffer_clear(oled, false);
-	cfb_draw_text(oled, heading, 4, 0);
+	draw_text_row(heading, 0);
 	cfb_invert_area(oled, 0, 0, SCREEN_WIDTH, FONT_HEIGHT);
 	for (size_t i = 0; i < 3; i++) {
 		if (rows[i] != NULL) {
-			cfb_draw_text(oled, rows[i], 4, (i + 1) * FONT_HEIGHT);
+			draw_text_row(rows[i], (i + 1) * FONT_HEIGHT);
 		}
 	}
 
@@ -891,6 +1035,51 @@ static bool edit_declination(uint16_t key, struct navigation *nav, int16_t *save
 	}
 }
 
+static bool navigate_settings(uint16_t key, struct navigation *nav, struct app_preferences *settings,
+			      bool display_ready)
+{
+	switch (key) {
+	case INPUT_KEY_A:
+	case INPUT_KEY_B:
+		nav->settings_open = false;
+		return true;
+	case INPUT_KEY_UP:
+	case INPUT_KEY_DOWN:
+		nav->settings_selection = (nav->settings_selection +
+			(key == INPUT_KEY_UP ? ARRAY_SIZE(settings_items) - 1 : 1)) %
+			ARRAY_SIZE(settings_items);
+		nav->settings_save_failed = false;
+		return true;
+	case INPUT_KEY_ENTER: {
+		enum app_sensor sensor = settings_items[nav->settings_selection].sensor;
+		struct app_preferences updated = *settings;
+
+		if (sensor == APP_SENSOR_COUNT) {
+			updated.display.inverted = !settings->display.inverted;
+		} else {
+			updated.disabled_sensors ^= BIT(sensor);
+		}
+		int ret = app_settings_save(&updated);
+
+		nav->settings_save_failed = ret < 0;
+		if (ret < 0) {
+			LOG_ERR("Settings save failed (%d)", ret);
+			return true;
+		}
+		if (sensor == APP_SENSOR_COUNT && display_ready) {
+			cfb_framebuffer_invert(oled);
+		}
+		if (sensor == APP_SENSOR_GPS) {
+			se100_set_gps_enabled(!sensor_disabled(&updated, APP_SENSOR_GPS));
+		}
+		*settings = updated;
+		return true;
+	}
+	default:
+		return false;
+	}
+}
+
 static bool navigate(uint16_t key, struct navigation *nav, struct app_preferences *settings,
 		     bool display_ready)
 {
@@ -927,10 +1116,14 @@ static bool navigate(uint16_t key, struct navigation *nav, struct app_preference
 		if (was_inverted && display_ready) {
 			cfb_framebuffer_invert(oled);
 		}
+		se100_set_gps_enabled(!sensor_disabled(settings, APP_SENSOR_GPS));
 		compass_cal.result = NULL;
 		*nav = (struct navigation){0};
 		LOG_INF("Settings reset to defaults");
 		return true;
+	}
+	if (nav->settings_open) {
+		return navigate_settings(key, nav, settings, display_ready);
 	}
 	if (nav->menu_open) {
 		switch (key) {
@@ -949,16 +1142,18 @@ static bool navigate(uint16_t key, struct navigation *nav, struct app_preference
 			if (option == MENU_OPTION_COUNT) {
 				return false;
 			}
-			if (option == MENU_INVERT) {
-				preferences->inverted = !preferences->inverted;
-				if (display_ready) {
-					cfb_framebuffer_invert(oled);
-				}
+			if (option == MENU_SETTINGS) {
+				nav->settings_open = true;
+				nav->settings_selection = 0;
+				nav->settings_save_failed = false;
 			} else if (option == MENU_RESET_SETTINGS) {
 				nav->reset_confirm = true;
 				nav->reset_failed = false;
 			} else {
 				preferences->data_view = option;
+				if (option == MENU_SENSOR_FUSION) {
+					nav->fusion_tool = FUSION_TRIP;
+				}
 				nav->menu_open = false;
 			}
 			return true;
@@ -972,6 +1167,7 @@ static bool navigate(uint16_t key, struct navigation *nav, struct app_preference
 		return true;
 	}
 
+	bool fusion_view = preferences->data_view == MENU_SENSOR_FUSION;
 	bool gps_view = preferences->data_view == MENU_GPS_COMPASS;
 	uint8_t *page = gps_view ? &preferences->gps_page : &preferences->environment_page;
 
@@ -989,6 +1185,12 @@ static bool navigate(uint16_t key, struct navigation *nav, struct app_preference
 		return true;
 	case INPUT_KEY_LEFT:
 	case INPUT_KEY_RIGHT: {
+		if (fusion_view) {
+			unsigned int step = key == INPUT_KEY_LEFT ? FUSION_TOOL_COUNT - 1 : 1;
+
+			nav->fusion_tool = (nav->fusion_tool + step) % FUSION_TOOL_COUNT;
+			return true;
+		}
 		enum page first = gps_view ? GPS_POSITION : WEATHER;
 		unsigned int count = gps_view ? PAGE_COUNT - GPS_POSITION : GPS_POSITION;
 
@@ -997,6 +1199,9 @@ static bool navigate(uint16_t key, struct navigation *nav, struct app_preference
 	}
 	case INPUT_KEY_UP:
 	case INPUT_KEY_DOWN: {
+		if (fusion_view) {
+			return false;
+		}
 		unsigned int count = unit_counts[*page];
 
 		unsigned int step = key == INPUT_KEY_DOWN ? count - 1 : 1;
@@ -1005,6 +1210,16 @@ static bool navigate(uint16_t key, struct navigation *nav, struct app_preference
 		return true;
 	}
 	case INPUT_KEY_ENTER:
+		if (fusion_view) {
+			if (nav->fusion_tool != FUSION_TRIP) {
+				return false;
+			}
+			se100_toggle_trip();
+			return true;
+		}
+		if (sensor_disabled(settings, page_sensors[*page])) {
+			return false;
+		}
 		if (*page == COMPASS && preferences->units[COMPASS] == COMPASS_CALIBRATE) {
 			compass_cal.count = 0;
 			compass_cal.deadline = k_uptime_get() + COMPASS_CAL_MS;
@@ -1061,6 +1276,7 @@ int main(void)
 	}
 
 	se100_init();
+	se100_set_gps_enabled(!sensor_disabled(&settings, APP_SENSOR_GPS));
 	/* Let the first optical, motion, and compass conversions finish. */
 	k_msleep(250);
 	for (;;) {
@@ -1079,6 +1295,9 @@ int main(void)
 			snprintk(rows[0], sizeof(rows[0]), "%s", nav.reset_failed ? "Reset failed" : "Settings?");
 			snprintk(rows[1], sizeof(rows[1]), "Center:erase");
 			snprintk(rows[2], sizeof(rows[2]), "A:Cancel");
+		} else if (nav.settings_open) {
+			heading = nav.settings_save_failed ? "Save failed" : "Settings";
+			format_settings(&nav, &settings, rows);
 		} else if (nav.menu_open) {
 			size_t visible_items = ARRAY_SIZE(rows);
 			size_t first = nav.selection < visible_items ? 0 : nav.selection + 1 - visible_items;
@@ -1088,7 +1307,7 @@ int main(void)
 				char marker = item == nav.selection ? '>' : ' ';
 
 				if (menu_items[item].option == MENU_OPTION_COUNT) {
-					format_menu_clock(&settings.time, k_uptime_get() - nav.menu_opened_at,
+					format_menu_clock(&settings, k_uptime_get() - nav.menu_opened_at,
 							  marker, rows[i], sizeof(rows[i]));
 				} else {
 					snprintk(rows[i], sizeof(rows[i]), "%c%s", marker, menu_items[item].label);
@@ -1097,11 +1316,17 @@ int main(void)
 		} else if (preferences->data_view == MENU_TIME) {
 			if (nav.timezone_open) {
 				heading = "Timezone";
-				format_timezone(&settings.time, rows);
+				format_timezone(&settings, rows);
 			} else {
 				heading = "Set Time";
-				format_gps_time(&settings.time, "%Y-%m-%d", rows);
+				format_gps_time(&settings, "%Y-%m-%d", rows);
 				snprintk(rows[2], sizeof(rows[2]), "L/R:Timezone");
+			}
+		} else if (preferences->data_view == MENU_SENSOR_FUSION) {
+			heading = format_fusion_tool(nav.fusion_tool, &settings, rows);
+			if (nav.fusion_tool == FUSION_TRIP && k_uptime_get() >= next_log) {
+				LOG_INF("%s | %s | %s | %s", heading, rows[0], rows[1], rows[2]);
+				next_log = k_uptime_get() + SERIAL_LOG_MS;
 			}
 		} else {
 			bool gps_view = preferences->data_view == MENU_GPS_COMPASS;
@@ -1110,7 +1335,10 @@ int main(void)
 			int ret = sensor_status[page];
 
 			heading = page_heading(page, unit);
-			if (page == COMPASS && unit == COMPASS_DECLINATION) {
+			if (sensor_disabled(&settings, page_sensors[page])) {
+				snprintk(rows[0], sizeof(rows[0]), "Sensor Off");
+				ret = 0;
+			} else if (page == COMPASS && unit == COMPASS_DECLINATION) {
 				format_declination(&nav, settings.declination_minutes, rows);
 			} else if (ret == 0) {
 				ret = read_page(page, unit, &settings, rows, &large_direction);
@@ -1145,7 +1373,7 @@ int main(void)
 		while (k_uptime_get() < next_refresh &&
 		       k_msgq_get(&bonnet_presses, &key, K_TIMEOUT_ABS_MS(next_refresh)) == 0) {
 			if (navigate(key, &nav, &settings, display_ready)) {
-				if (!nav.reset_confirm) {
+				if (!nav.reset_confirm && !nav.settings_open) {
 					int ret = app_settings_save(&settings);
 
 					if (ret < 0) {

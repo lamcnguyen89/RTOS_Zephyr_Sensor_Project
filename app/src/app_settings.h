@@ -20,10 +20,21 @@ enum page {
 enum menu_option {
 	MENU_ENVIRONMENT,
 	MENU_GPS_COMPASS,
-	MENU_INVERT,
+	MENU_SETTINGS,
 	MENU_RESET_SETTINGS,
 	MENU_TIME,
+	MENU_SENSOR_FUSION,
 	MENU_OPTION_COUNT,
+};
+
+/* The sensor numbers are bit positions in the saved settings file. */
+enum app_sensor {
+	APP_SENSOR_WEATHER,
+	APP_SENSOR_LIGHT,
+	APP_SENSOR_MOTION,
+	APP_SENSOR_GPS,
+	APP_SENSOR_COMPASS,
+	APP_SENSOR_COUNT,
 };
 
 #define TIME_ZONE_MIN_MINUTES (-12 * 60)
@@ -55,6 +66,7 @@ struct app_preferences {
 	struct compass_calibration compass;
 	struct time_preferences time;
 	int16_t declination_minutes; /* East is positive, West is negative. */
+	uint8_t disabled_sensors;
 };
 
 int app_settings_load(struct app_preferences *preferences);

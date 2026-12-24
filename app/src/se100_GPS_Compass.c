@@ -34,9 +34,11 @@ static const struct compass_candidate {
 
 static K_MUTEX_DEFINE(gps_lock);
 static struct gnss_data latest_gps;
+static struct trip gps_trip;
 static int64_t gps_received_at = -GPS_DATA_TIMEOUT_MS;
 static int64_t next_baud_check;
 static size_t baud_index;
+static bool gps_enabled;
 static bool gps_connected;
 static const struct device *compass;
 
@@ -45,8 +47,11 @@ static void on_gps_data(const struct device *dev, const struct gnss_data *data)
 	ARG_UNUSED(dev);
 
 	k_mutex_lock(&gps_lock, K_FOREVER);
-	latest_gps = *data;
-	gps_received_at = k_uptime_get();
+	if (gps_enabled) {
+		latest_gps = *data;
+		gps_received_at = k_uptime_get();
+		trip_update(&gps_trip, data, gps_received_at);
+	}
 	k_mutex_unlock(&gps_lock);
 }
 
@@ -54,7 +59,6 @@ GNSS_DATA_CALLBACK_DEFINE(DEVICE_DT_GET(GPS_NODE), on_gps_data);
 
 void se100_init(void)
 {
-	next_baud_check = k_uptime_get() + GPS_DATA_TIMEOUT_MS;
 	if (!device_is_ready(gps)) {
 		LOG_ERR("SE100 GPS UART unavailable");
 	}
@@ -74,13 +78,45 @@ void se100_init(void)
 	LOG_WRN("SE100 compass not detected on I2C");
 }
 
+/* Called by the main thread, which also owns baud-rate polling. */
+void se100_set_gps_enabled(bool enabled)
+{
+	k_mutex_lock(&gps_lock, K_FOREVER);
+	if (gps_enabled != enabled) {
+		int64_t now = k_uptime_get();
+
+		gps_enabled = enabled;
+		gps_connected = false;
+		gps_received_at = now - GPS_DATA_TIMEOUT_MS;
+		next_baud_check = now + GPS_DATA_TIMEOUT_MS;
+		trip_clear_fix(&gps_trip);
+	}
+	k_mutex_unlock(&gps_lock);
+}
+
 bool se100_read_gps(struct gnss_data *data)
 {
 	k_mutex_lock(&gps_lock, K_FOREVER);
 	*data = latest_gps;
-	bool fresh = k_uptime_get() - gps_received_at < GPS_DATA_TIMEOUT_MS;
+	bool fresh = gps_enabled && k_uptime_get() - gps_received_at < GPS_DATA_TIMEOUT_MS;
 	k_mutex_unlock(&gps_lock);
 	return fresh;
+}
+
+struct trip_stats se100_read_trip(void)
+{
+	k_mutex_lock(&gps_lock, K_FOREVER);
+	struct trip_stats stats = trip_read(&gps_trip, k_uptime_get());
+
+	k_mutex_unlock(&gps_lock);
+	return stats;
+}
+
+void se100_toggle_trip(void)
+{
+	k_mutex_lock(&gps_lock, K_FOREVER);
+	trip_toggle(&gps_trip, k_uptime_get());
+	k_mutex_unlock(&gps_lock);
 }
 
 void se100_poll_gps(void)
@@ -88,7 +124,7 @@ void se100_poll_gps(void)
 	struct gnss_data data;
 	int64_t now = k_uptime_get();
 
-	if (!device_is_ready(gps)) {
+	if (!gps_enabled || !device_is_ready(gps)) {
 		return;
 	}
 	if (se100_read_gps(&data)) {
