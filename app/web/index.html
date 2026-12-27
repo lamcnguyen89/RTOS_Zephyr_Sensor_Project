@@ -88,6 +88,16 @@
       <article class="card full-width"><div class="card-head"><div><h2>Compass calibration</h2><p id="calibration-state"></p></div></div><dl id="calibration-data" class="readings"></dl>
         <div class="actions"><button data-op="calibrate_level">Calibrate level</button><button data-op="calibrate_tilt">Calibrate tilt</button><button class="secondary" data-op="cancel_calibration">Cancel</button></div>
         <p class="help">For level calibration, keep the assembly flat and turn it through 360°. For tilt calibration, slowly rotate it through all three axes.</p>
+        <section class="declination-calibration" aria-labelledby="declination-title">
+          <h3 id="declination-title">Magnetic declination</h3>
+          <form id="declination-form" class="control-grid" aria-describedby="declination-help">
+            <label>Direction <select name="direction"><option value="1">+ East</option><option value="-1">− West</option></select></label>
+            <label>Degrees <input name="degrees" type="number" min="0" max="180" step="1" required></label>
+            <label>Minutes <input name="minutes" type="number" min="0" max="59" step="1" required></label>
+            <button class="secondary">Save declination</button>
+          </form>
+          <p class="help" id="declination-help">Enter the local correction from magnetic north to true north. Use 0° 0′ for no correction.</p>
+        </section>
       </article>
     </section>
 
@@ -112,11 +122,9 @@
       <article class="card"><div class="card-head"><div><h2>Device preferences</h2></div></div>
         <div class="preference-forms">
           <form data-op="set_step_cm"><label>Step length (cm) <input id="step" type="number" min="20" max="150" step="1" required name="value"></label><button class="secondary">Save</button></form>
-          <form data-op="set_declination_minutes"><label>Declination (arcminutes) <input id="declination" type="number" min="-10800" max="10800" step="1" required name="value"></label><button class="secondary">Save</button></form>
           <form data-op="set_utc_offset_minutes"><label>UTC offset (minutes) <input id="utc-offset" type="number" min="-720" max="840" step="15" required name="value"></label><button class="secondary">Save</button></form>
           <label>Clock format <select id="clock-hours"><option value="24">24-hour</option><option value="12">12-hour</option></select></label>
         </div>
-        <p class="help">Use positive arcminutes for east and negative for west.</p>
         <div class="actions"><button class="danger secondary" data-op="reset_settings">Reset saved settings</button></div>
       </article>
     </section>

@@ -31,8 +31,11 @@ const sensorControls = selectAll("[data-sensor]");
 const unitControls = selectAll("[data-unit], [data-fusion]");
 const commandButtons = selectAll("[data-op]:is(button)");
 const preferenceForms = selectAll("form[data-op]");
-const settingsFields = ["step", "declination", "utc-offset"].map(byId);
+const settingsFields = ["step", "utc-offset"].map(byId);
+const declinationForm = byId("declination-form");
+const {direction: declinationDirection, degrees: declinationDegrees, minutes: declinationMinutes} = declinationForm.elements;
 const controls = [...sensorControls, ...unitControls, ...commandButtons, ...settingsFields,
+  declinationDirection, declinationDegrees, declinationMinutes,
   ...selectAll("form button"), byId("clock-hours"), byId("oled-inverted"),
   byId("known-altitude"), byId("known-altitude-unit"), byId("calibrate-altitude-button")];
 const history = [];
@@ -90,8 +93,10 @@ function distance(value, imperial) {
 
 function heading(value, unit, compass = false) {
   if (!Number.isFinite(value)) return dash;
-  if (unit === (compass ? 3 : 2)) return directions[Math.floor((value + 22.5) / 45) % 8];
-  return display(unit === 1 ? metric(value, "rad", pi / 180, 0, 2) : metric(value, "°"));
+  const direction = directions[Math.floor((value + 22.5) / 45) % directions.length];
+  if (unit === (compass ? 3 : 2)) return direction;
+  const angle = display(unit === 1 ? metric(value, "rad", pi / 180, 0, 2) : metric(value, "°"));
+  return `${angle} ${direction}`;
 }
 
 function coordinate(value, hemispheres, unit) {
@@ -176,7 +181,7 @@ function axisGroup(title, values, unit, scale) {
 }
 
 function renderNavigation({gps, compass, tilt, calibration, settings}) {
-  const {units, fusion_units: fusion} = settings;
+  const {units, fusion_units: fusion, declination_minutes: declination} = settings;
   const grid = gps.mgrs;
   const position = units[5] === 2
     ? [["MGRS", grid ? `${grid.zone ? String(grid.zone).padStart(2, "0") : ""}${grid.band} ${grid.square} ${String(grid.easting_dm).padStart(6, "0")} ${String(grid.northing_dm).padStart(6, "0")}` : dash]]
@@ -190,12 +195,14 @@ function renderNavigation({gps, compass, tilt, calibration, settings}) {
     ["Local GPS time", localClock(gps.utc, settings)],
   ]);
   const [fieldUnit, fieldScale] = units[8] ? ["mG", 10] : ["µT", 1];
+  const magnitude = Math.abs(declination);
+  const hemisphere = declination < 0 ? " W" : declination > 0 ? " E" : "";
   write("compass-state", compass.status === "ok" ? (compass.true_north ? "True north" : "Magnetic north") : friendly(compass.status));
   rows("compass-data", [
     ["Level heading", heading(compass.heading_deg, units[7], true)],
     ["Tilt heading", tilt.status === "ok" ? heading(tilt.heading_deg, fusion[1]) : friendly(tilt.status)],
     ...[..."XYZ"].map((axis, i) => [`Field ${axis}`, display(metric(compass.field_ut?.[i], fieldUnit, fieldScale))]),
-    ["Declination", `${settings.declination_minutes} arcmin`],
+    ["Declination", `${Math.floor(magnitude / 60)}° ${magnitude % 60}′${hemisphere}`],
   ]);
   write("calibration-state", calibration.state === "idle" ? "Idle" :
     `${calibration.state === "tilt" ? "Tilt" : "Level"} calibration · ${Math.ceil(calibration.remaining_ms / 1000)} s remaining`);
@@ -261,8 +268,14 @@ function syncControls() {
   for (const control of sensorControls) control.checked = !(settings.disabled_mask & (1 << Number(control.dataset.sensor)));
   byId("oled-inverted").checked = settings.oled_inverted;
   byId("clock-hours").value = settings.clock_hours;
-  const values = [settings.step_cm, settings.declination_minutes, settings.utc_offset_minutes];
+  const values = [settings.step_cm, settings.utc_offset_minutes];
   settingsFields.forEach((field, i) => { if (!field.dataset.dirty) field.value = values[i]; });
+  if (!declinationForm.dataset.dirty) {
+    const saved = settings.declination_minutes;
+    declinationDirection.value = saved < 0 ? "-1" : "1";
+    declinationDegrees.value = Math.floor(Math.abs(saved) / 60);
+    declinationMinutes.value = Math.abs(saved) % 60;
+  }
 
   if (active) {
     const calibrating = calibration.state !== "idle";
@@ -450,7 +463,9 @@ async function send(operation, arguments_ = {}, field) {
     await poll;
     await api({op: operation, ...arguments_});
     if (field) delete field.dataset.dirty;
-    if (operation === "reset_settings") settingsFields.forEach((input) => { delete input.dataset.dirty; });
+    if (operation === "reset_settings") {
+      [...settingsFields, declinationForm].forEach((control) => { delete control.dataset.dirty; });
+    }
     feedback("Command applied.");
   } catch (error) {
     feedback(error.name === "AbortError" ? "The ESP32 did not confirm the command. Check device state before retrying." : error.message, true);
@@ -501,6 +516,16 @@ for (const form of preferenceForms) {
     send(form.dataset.op, {value: field.valueAsNumber}, field);
   });
 }
+declinationForm.addEventListener("input", () => { declinationForm.dataset.dirty = "true"; });
+declinationForm.addEventListener("submit", (event) => {
+  event.preventDefault();
+  const magnitude = declinationDegrees.valueAsNumber * 60 + declinationMinutes.valueAsNumber;
+  if (magnitude > 180 * 60) {
+    feedback("Enter a magnetic declination of 180° 0′ or less.", true);
+    return;
+  }
+  send("set_declination_minutes", {value: Number(declinationDirection.value) * magnitude}, declinationForm);
+});
 byId("altitude-calibration-form").addEventListener("submit", (event) => {
   event.preventDefault();
   const input = byId("known-altitude");

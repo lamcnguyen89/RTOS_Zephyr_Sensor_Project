@@ -139,8 +139,10 @@ button:disabled, select:disabled, input:disabled { opacity: .52; cursor: default
   .uptime { display: none; }
 }
 
-.altitude-calibration { margin-top: 1rem; border-top: 1px solid var(--line); padding-top: .75rem; }
-.altitude-calibration h3 { margin: 0 0 .6rem; color: var(--orange); font: 600 1.15rem var(--pixel); }
+.altitude-calibration, .declination-calibration { margin-top: 1rem; border-top: 1px solid var(--line); padding-top: .75rem; }
+.altitude-calibration h3, .declination-calibration h3 { margin: 0 0 .6rem; color: var(--accent); font: 600 1.15rem var(--pixel); }
 .altitude-calibration form { display: flex; align-items: end; flex-wrap: wrap; gap: .55rem; }
 .altitude-calibration label { display: grid; gap: .28rem; font-size: .77rem; color: var(--muted); }
 .altitude-calibration input { width: 8rem; }
+.declination-calibration form { align-items: end; }
+.declination-calibration input { width: 5rem; }
