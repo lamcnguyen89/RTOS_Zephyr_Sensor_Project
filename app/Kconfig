@@ -9,3 +9,7 @@ config SENSOR_DISPLAY_SEA_LEVEL_PRESSURE_PA
 	help
 	  Set the local sea-level pressure for a barometric elevation estimate.
 	  The default of 101325 Pa is the standard pressure altitude reference.
+
+config SENSOR_API_HOTSPOT
+	bool "Serve the sensor API over an ESP32 access point"
+	default n

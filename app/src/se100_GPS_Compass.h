@@ -13,6 +13,7 @@ bool se100_read_gps(struct gnss_data *data);
 bool se100_read_gps_sample(struct gnss_data *data, int64_t *received_at_ms);
 struct trip_stats se100_read_trip(void);
 void se100_toggle_trip(void);
+bool se100_set_trip_running(bool running);
 
 struct return_fix {
 	enum trip_gps_status gps_status;
@@ -21,7 +22,7 @@ struct return_fix {
 	struct navigation_data start;
 };
 
-void se100_mark_start(void);
+bool se100_mark_start(void);
 struct return_fix se100_read_return_fix(void);
 
 struct mgrs_coordinate {

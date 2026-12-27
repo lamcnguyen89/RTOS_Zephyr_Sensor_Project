@@ -21,6 +21,80 @@ The first script installs the Zephyr tools and flashes a Hello World test.
 The second builds and flashes the sensor display app. If Zephyr is already
 set up for this project, run only the second command. [Full installation guide](Documentation/Installing_Zephyr_RTOS_ESP32.md)
 
+## USB terminal dashboard and sensor API
+
+The USB dashboard works with the Bonnet disconnected. Build and flash the
+firmware, then close any other serial monitor and run the dashboard.
+
+```bash
+./scripts/flash_sensor_display.sh
+.venv/bin/python scripts/sensorctl.py
+```
+
+Use **o**, **e**, **g**, **t**, and **s** to switch between Overview,
+Environment, GPS and Compass, Tracking, and Settings. The footer shows the
+keys for changing units, running tracking sessions, and editing settings.
+**Up/Down** scroll, and **q** closes the dashboard. Calibration and tracking
+run on the ESP32 and continue when you close the terminal. GPS reception and
+satellite fix are shown separately. If the port is already open in another
+tool, close that tool first.
+
+You can also read snapshots for scripts or send individual commands.
+
+```bash
+.venv/bin/python scripts/sensorctl.py json --group gps
+.venv/bin/python scripts/sensorctl.py json --follow
+.venv/bin/python scripts/sensorctl.py command walk_start
+.venv/bin/python scripts/sensorctl.py command walk_stop
+```
+
+### Standalone Wi-Fi
+
+Build and flash with `./scripts/flash_sensor_display.sh --wifi` to add a
+router-free hotspot while keeping the USB dashboard available. The ESP32
+prints the current WPA2 password on the 115200-baud serial console at boot.
+Open the serial monitor and press **EN** to see the startup message again.
+Join **Sensor-ESP32** and make an HTTP request to **http://192.168.4.1/api/v1**.
+If your phone reports that the network has no internet, keep the local
+connection. The hotspot password changes when the board reboots.
+
+```bash
+curl http://192.168.4.1/api/v1
+curl -H 'Content-Type: application/json' \
+    --data '{"v":1,"id":7,"op":"get_state","group":"gps"}' \
+    http://192.168.4.1/api/v1
+```
+
+The HTTP endpoint returns JSON. A web dashboard or BLE client can use the
+same data and operation names through its own transport.
+
+### Protocol version 1
+
+Over USB, use 115200 baud, 8N1, and prefix each JSON request and reply with
+`@sensor `. Terminate each message with a newline. Console diagnostics share
+the port and do not have this prefix. Send one request at a time and match the
+response's `id` to the request. Over HTTP, use plain JSON in a GET response or
+a POST request and response. POST requests use `Content-Type: application/json`.
+The request limit is 256 bytes, excluding serial framing.
+
+Every request includes `v: 1`, a nonnegative integer `id`, and `op`.
+Responses include the same ID and either `ok: true` or `ok: false` with an
+`error` code. `get_state` accepts an optional `group` of `environment`,
+`gps`, `tools`, `settings`, or `all` (default). Measurements include unit
+suffixes in their field names. The snapshot's `sampled_ms` and `age_ms` use
+device monotonic time. A missing field or JSON `null` means a value is
+unavailable. Check sensor and fix statuses before using measurements.
+
+| Operations | Arguments |
+| --- | --- |
+| `trip_start`, `trip_stop`, `mark_start`, `elevation_start`, `elevation_stop`, `walk_start`, `walk_stop` | None |
+| `calibrate_level`, `calibrate_tilt`, `cancel_calibration` | None |
+| `set_enabled` | `slot` 0–4 for Weather, Light, Motion, GPS, Compass. `value` 0 or 1. |
+| `set_step_cm`, `set_declination_minutes`, `set_utc_offset_minutes`, `set_clock_hours` | Integer `value`. Minutes are signed; east is positive for declination. |
+| `set_units` | `slot` 0–8 for Environment, Altitude, Light, Accel, Gyro, GPS Position, GPS Motion, Compass, Field. `value` is the zero-based option in the tables below, with Compass direction at index 3. |
+| `set_fusion_units` | `slot` 0–4 for Trip, Tilt Compass, Return Start, Elevation, Walking. `value` is the zero-based option listed below. |
+| `set_oled_inverted`, `reset_settings` | `value` 0 or 1 for inversion. Reset requires `value: 1` and clears saved preferences and calibration. |
+
 ## Controls and units
 
 - **B** opens the menu. Its first row scrolls the configured GPS time and date

@@ -123,28 +123,49 @@ struct trip_stats se100_read_trip(void)
 	return stats;
 }
 
-void se100_toggle_trip(void)
+static void change_trip(bool running)
 {
-	k_mutex_lock(&gps_lock, K_FOREVER);
 	bool was_running = gps_trip.stats.running;
 
+	if (running == was_running) {
+		return;
+	}
 	trip_toggle(&gps_trip, k_uptime_get());
 	if (!was_running && gps_trip.stats.running) {
 		start_position = latest_gps.nav_data;
 		has_start_position = return_position_valid(&start_position);
 	}
+}
+
+void se100_toggle_trip(void)
+{
+	k_mutex_lock(&gps_lock, K_FOREVER);
+	change_trip(!gps_trip.stats.running);
 	k_mutex_unlock(&gps_lock);
 }
 
-void se100_mark_start(void)
+bool se100_set_trip_running(bool running)
 {
 	k_mutex_lock(&gps_lock, K_FOREVER);
-	if (trip_read(&gps_trip, k_uptime_get()).gps_status == TRIP_GPS_READY &&
-	    return_position_valid(&latest_gps.nav_data)) {
+	change_trip(running);
+	bool applied = gps_trip.stats.running == running;
+
+	k_mutex_unlock(&gps_lock);
+	return applied;
+}
+
+bool se100_mark_start(void)
+{
+	k_mutex_lock(&gps_lock, K_FOREVER);
+	bool marked = trip_read(&gps_trip, k_uptime_get()).gps_status == TRIP_GPS_READY &&
+		      return_position_valid(&latest_gps.nav_data);
+
+	if (marked) {
 		start_position = latest_gps.nav_data;
 		has_start_position = true;
 	}
 	k_mutex_unlock(&gps_lock);
+	return marked;
 }
 
 struct return_fix se100_read_return_fix(void)

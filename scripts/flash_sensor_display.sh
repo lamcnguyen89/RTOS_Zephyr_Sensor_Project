@@ -8,13 +8,14 @@ set -euo pipefail
 
 usage() {
     cat <<'EOF'
-Usage: flash_sensor_display.sh [--port DEVICE | --build-only]
+Usage: flash_sensor_display.sh [--wifi] [--port DEVICE | --build-only]
 
 Build the sensor display app and flash it onto the ESP32. This replaces the
 board's current firmware. Connect the board over USB and close serial monitors.
 
   --port DEVICE   Use this serial device (otherwise use ESP32_PORT or detect
                   the only connected Silicon Labs CP2102 adapter).
+  --wifi         Include a standalone Wi-Fi hotspot and HTTP sensor API.
   --build-only    Build without opening a serial port or flashing the board.
   -h, --help      Show this help.
 EOF
@@ -29,6 +30,7 @@ die() {
 # Parse flags before setting up the build or trying to open a device.
 port="${ESP32_PORT:-}"
 build_only=false
+wifi=false
 while (($#)); do
     case "$1" in
         --port)
@@ -36,6 +38,7 @@ while (($#)); do
             port="$2"
             shift 2
             ;;
+        --wifi) wifi=true; shift ;;
         --build-only) build_only=true; shift ;;
         -h|--help) usage; exit 0 ;;
         *) die "Unknown option: $1. See --help." ;;
@@ -46,6 +49,11 @@ done
 # launched from a different directory. Use a dedicated build directory for app/.
 project_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 build_dir="$project_root/build/sensor-display"
+build_args=()
+if [[ "$wifi" == true ]]; then
+    build_dir="$project_root/build/sensor-display-wifi"
+    build_args=(-- -DEXTRA_CONF_FILE="$project_root/app/wifi.conf")
+fi
 export ZEPHYR_BASE="$project_root/zephyr"
 export ZEPHYR_TOOLCHAIN_VARIANT=zephyr
 export ZEPHYR_SDK_INSTALL_DIR="$project_root/zephyr-sdk-0.17.2"
@@ -90,7 +98,7 @@ fi
 # Build the sensor application for the ESP32 primary CPU. The build directory
 # is reused, so west normally rebuilds only what a source change requires.
 # --no-sysbuild builds a standalone Zephyr image using the board's simple boot.
-west build -b esp32_devkitc/esp32/procpu --no-sysbuild -d "$build_dir" app
+west build -b esp32_devkitc/esp32/procpu --no-sysbuild -d "$build_dir" app "${build_args[@]}"
 [[ -s "$build_dir/zephyr/zephyr.bin" ]] || die 'The build did not produce zephyr.bin.'
 if [[ "$build_only" == true ]]; then
     printf 'Firmware built at %s\n' "$build_dir/zephyr/zephyr.bin"
