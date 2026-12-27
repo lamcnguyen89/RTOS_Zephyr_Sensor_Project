@@ -19,8 +19,8 @@ From the project root, run these commands in order:
 
 The first script creates the private `app/wifi.conf`, then installs the Zephyr
 tools and flashes a Hello World test. It prompts for a hotspot password when
-creating the config. The second script builds and flashes the sensor display
-app. If Zephyr is already
+creating the config. The second script builds and flashes the app with both the USB dashboard and
+the standalone Wi-Fi web dashboard. If Zephyr is already
 set up for this project, run only the second command. [Full installation guide](Documentation/Installing_Zephyr_RTOS_ESP32.md)
 
 ## USB terminal dashboard and sensor API
@@ -52,9 +52,8 @@ You can also read snapshots for scripts or send individual commands.
 
 ### Standalone Wi-Fi
 
-Build and flash with `./scripts/flash_sensor_display.sh --wifi` to add the
-web dashboard and a router-free hotspot. The USB dashboard is also available
-with this build.
+Run `./scripts/flash_sensor_display.sh` to flash the USB dashboard and the
+router-free Wi-Fi web dashboard together. Use `--usb-only` to omit the hotspot.
 
 1. Use the password you chose during installation. The installer saves it
    as `CONFIG_SENSOR_WIFI_PASSWORD` in the Git-ignored `app/wifi.conf`. With no configured password, the board generates
@@ -76,11 +75,11 @@ password without flashing Hello World:
 
 ```bash
 ./scripts/Zephyr_RTOS_Install.sh --wifi-config-only
-./scripts/flash_sensor_display.sh --wifi
+./scripts/flash_sensor_display.sh
 ```
 
 To rename the address, edit `CONFIG_NET_HOSTNAME` in your generated `app/wifi.conf`
-and rebuild and flash with `--wifi`. Use a single label of letters, numbers,
+and run the flashing script again. Use a single label of letters, numbers,
 and hyphens, without `.local`. For example, `CONFIG_NET_HOSTNAME="trail-sensors"`
 gives **http://trail-sensors.local/**. The Wi-Fi network name is still
 **Sensor-ESP32**.
@@ -99,6 +98,20 @@ curl -H 'Content-Type: application/json' \
     --data '{"v":1,"id":7,"op":"get_state","group":"gps"}' \
     http://192.168.4.1/api/v1
 ```
+
+### Calibrate estimated altitude
+
+At a known elevation, stop **Elevation** tracking, then use **Calibrate
+altitude** on the web dashboard's Overview page. Enter the known elevation
+in meters or feet. In the USB dashboard, open **Environment** and press
+**A** to calibrate in the displayed altitude unit or **Z** to reset.
+
+The ESP32 samples the current pressure, calculates a sea-level reference,
+and saves the calibration in LittleFS. The estimate and future Elevation
+sessions use the same reference. The saved altitude, measured pressure, and
+reference pressure are visible to every client through the settings snapshot.
+**Reset altitude reference** is also available on the web dashboard. Weather
+changes can shift the estimate after calibration.
 
 ### Protocol version 1
 
@@ -120,6 +133,7 @@ unavailable. Check sensor and fix statuses before using measurements.
 | Operations | Arguments |
 | --- | --- |
 | `trip_start`, `trip_stop`, `mark_start`, `elevation_start`, `elevation_stop`, `walk_start`, `walk_stop` | None |
+| `calibrate_altitude`, `reset_altitude_calibration` | Calibrate takes signed whole centimeters in `value`. Reset takes no argument. Stop Elevation tracking first. |
 | `calibrate_level`, `calibrate_tilt`, `cancel_calibration` | None |
 | `set_enabled` | `slot` 0–4 for Weather, Light, Motion, GPS, Compass. `value` 0 or 1. |
 | `set_step_cm`, `set_declination_minutes`, `set_utc_offset_minutes`, `set_clock_hours` | Integer `value`. Minutes are signed; east is positive for declination. |

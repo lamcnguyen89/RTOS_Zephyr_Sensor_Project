@@ -85,20 +85,24 @@ serial monitor before flashing.
    It checks that the device exists and that the user can read and write it.
 2. `west build` configures `app/` for `esp32_devkitc/esp32/procpu`. The last
    part selects the primary CPU. `--no-sysbuild` uses the board's simple boot
-   mode and builds a standalone image. Later builds reuse
-   `build/sensor-display/` and recompile affected inputs.
+   mode and builds a standalone image. Later builds reuse the selected build
+   directory and recompile affected inputs.
 3. `esptool flash_id` asks the ESP32 bootloader for the flash capacity.
    The script expects 4 MiB, which matches the board target's flash layout.
 4. `west flash` uses the ESP32 runner to write the image from that build
    directory. The runner uses the image address and flash settings generated
    at build time. A successful upload ends with a board reset.
 
+The flashing script includes the USB dashboard and Wi-Fi hotspot by default.
+Pass `--usb-only` for a build without the hotspot.
+
 Use `./scripts/flash_sensor_display.sh --build-only` to compile the sensor app
 with the board unplugged. This is separate from the installer's `--build-only`,
 which builds Hello World. Use `./scripts/flash_sensor_display.sh --port /dev/ttyUSB0`
 to specify the board explicitly, replacing `/dev/ttyUSB0` if needed.
 
-The main build outputs are in `build/sensor-display/zephyr/`.
+The default build outputs are in `build/sensor-display-wifi/zephyr/`. The
+`--usb-only` build uses `build/sensor-display/zephyr/`.
 
 | Output | What it contains |
 | --- | --- |

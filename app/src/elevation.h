@@ -37,6 +37,7 @@ struct elevation {
 	size_t gps_next;
 };
 
+double elevation_reference_pressure(double pressure_pa, double altitude_m);
 double elevation_barometric_altitude(double pressure_pa, double reference_pa);
 void elevation_start(struct elevation *session, double barometric_m, int64_t now_ms);
 void elevation_stop(struct elevation *session);

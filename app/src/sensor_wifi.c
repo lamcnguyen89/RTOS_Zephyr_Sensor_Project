@@ -119,6 +119,12 @@ static const uint8_t dashboard_css[] = {
 static const uint8_t dashboard_js[] = {
 #include "sensor_dashboard.js.gz.inc"
 };
+static const uint8_t dashboard_font[] = {
+#include "sensor_pixelify-sans.woff2.gz.inc"
+};
+static const uint8_t dashboard_icon[] = {
+#include "sensor_favicon.ico.gz.inc"
+};
 
 #define DASHBOARD_RESOURCE(name, path, mime, bytes)                                                \
 	static struct http_resource_detail_static name##_detail = {                               \
@@ -136,6 +142,8 @@ static const uint8_t dashboard_js[] = {
 DASHBOARD_RESOURCE(sensor_dashboard, "/", "text/html; charset=utf-8", dashboard_html);
 DASHBOARD_RESOURCE(sensor_styles, "/dashboard.css", "text/css; charset=utf-8", dashboard_css);
 DASHBOARD_RESOURCE(sensor_scripts, "/dashboard.js", "text/javascript; charset=utf-8", dashboard_js);
+DASHBOARD_RESOURCE(sensor_font, "/pixelify-sans.woff2", "font/woff2", dashboard_font);
+DASHBOARD_RESOURCE(sensor_icon, "/favicon.ico", "image/x-icon", dashboard_icon);
 
 static struct net_mgmt_event_callback hotspot_events;
 

@@ -35,6 +35,9 @@ struct settings_record {
 	uint8_t tilt_radii[3][4];
 	uint8_t walking_step_cm;
 	uint8_t fusion_units[FUSION_TOOL_COUNT];
+	uint8_t altitude_pressure_cpa[4];
+	uint8_t altitude_reference_cpa[4];
+	uint8_t altitude_cm[4];
 };
 
 #define SETTINGS_V2_SIZE offsetof(struct settings_record, declination_minutes)
@@ -42,6 +45,7 @@ struct settings_record {
 #define SETTINGS_V4_SIZE offsetof(struct settings_record, tilt_offsets)
 #define SETTINGS_V5_SIZE offsetof(struct settings_record, walking_step_cm)
 #define SETTINGS_V6_SIZE offsetof(struct settings_record, fusion_units)
+#define SETTINGS_V7_SIZE offsetof(struct settings_record, altitude_pressure_cpa)
 
 static const uint8_t file_version_v1[] = {'S', 'D', 'S', 1};
 static const uint8_t file_version_v2[] = {'S', 'D', 'S', 2};
@@ -49,7 +53,8 @@ static const uint8_t file_version_v3[] = {'S', 'D', 'S', 3};
 static const uint8_t file_version_v4[] = {'S', 'D', 'S', 4};
 static const uint8_t file_version_v5[] = {'S', 'D', 'S', 5};
 static const uint8_t file_version_v6[] = {'S', 'D', 'S', 6};
-static const uint8_t file_version[] = {'S', 'D', 'S', 7};
+static const uint8_t file_version_v7[] = {'S', 'D', 'S', 7};
+static const uint8_t file_version[] = {'S', 'D', 'S', 8};
 static const struct app_preferences defaults = {
 	.display = {.data_view = MENU_ENVIRONMENT, .environment_page = WEATHER, .gps_page = GPS_POSITION},
 	.walking_step_cm = WALK_STEP_DEFAULT_CM,
@@ -103,6 +108,13 @@ static int mount_settings(void)
 	return format_and_mount();
 }
 
+double app_altitude_reference_pa(const struct app_preferences *preferences)
+{
+	uint32_t reference = preferences->altitude.reference_cpa;
+
+	return reference ? reference / 100.0 : CONFIG_SENSOR_DISPLAY_SEA_LEVEL_PRESSURE_PA;
+}
+
 static struct settings_record encode(const struct app_preferences *preferences)
 {
 	struct settings_record record = {
@@ -124,6 +136,9 @@ static struct settings_record encode(const struct app_preferences *preferences)
 	}
 	sys_put_le16((uint16_t)preferences->time.utc_offset_minutes, record.utc_offset_minutes);
 	sys_put_le16((uint16_t)preferences->declination_minutes, record.declination_minutes);
+	sys_put_le32(preferences->altitude.pressure_cpa, record.altitude_pressure_cpa);
+	sys_put_le32(preferences->altitude.reference_cpa, record.altitude_reference_cpa);
+	sys_put_le32((uint32_t)preferences->altitude.altitude_cm, record.altitude_cm);
 	return record;
 }
 
@@ -253,10 +268,13 @@ int app_settings_load(struct app_preferences *preferences)
 			 memcmp(common->version, file_version_v5, sizeof(file_version_v5)) == 0;
 	bool version_6 = len == SETTINGS_V6_SIZE &&
 			 memcmp(common->version, file_version_v6, sizeof(file_version_v6)) == 0;
-	bool version_7 = len == sizeof(record) &&
+	bool version_7 = len == SETTINGS_V7_SIZE &&
+			 memcmp(common->version, file_version_v7, sizeof(file_version_v7)) == 0;
+	bool version_8 = len == sizeof(record) &&
 			 memcmp(common->version, file_version, sizeof(file_version)) == 0;
 
-	if ((!version_1 && !version_2 && !version_3 && !version_4 && !version_5 && !version_6 && !version_7) ||
+	if ((!version_1 && !version_2 && !version_3 && !version_4 && !version_5 && !version_6 &&
+	     !version_7 && !version_8) ||
 	    !display_valid(&common->display) || (record.disabled_sensors & ~BIT_MASK(APP_SENSOR_COUNT))) {
 		return -EINVAL;
 	}
@@ -294,8 +312,22 @@ int app_settings_load(struct app_preferences *preferences)
 		preferences->walking_step_cm = record.walking_step_cm;
 	}
 	memcpy(preferences->fusion_units, record.fusion_units, sizeof(record.fusion_units));
+	if (version_8) {
+		struct altitude_calibration altitude = {
+			.pressure_cpa = sys_get_le32(record.altitude_pressure_cpa),
+			.reference_cpa = sys_get_le32(record.altitude_reference_cpa),
+			.altitude_cm = (int32_t)sys_get_le32(record.altitude_cm),
+		};
+
+		if (altitude.pressure_cpa && altitude.reference_cpa &&
+		    altitude.altitude_cm >= ALTITUDE_CAL_MIN_CM &&
+		    altitude.altitude_cm <= ALTITUDE_CAL_MAX_CM) {
+			preferences->altitude = altitude;
+		}
+	}
 	last_saved = record;
-	return version_7 ? 0 : app_settings_save(preferences);
+	/* Keep v7 readable by older firmware until a new setting is saved. */
+	return version_7 || version_8 ? 0 : app_settings_save(preferences);
 }
 
 int app_settings_reset(struct app_preferences *preferences)

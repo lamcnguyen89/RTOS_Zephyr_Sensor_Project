@@ -21,7 +21,7 @@ target_sources(app PRIVATE
 
 if(CONFIG_SENSOR_API_HOTSPOT)
   target_sources(app PRIVATE src/sensor_wifi.c)
-  foreach(asset index.html dashboard.css dashboard.js)
+  foreach(asset index.html dashboard.css dashboard.js pixelify-sans.woff2 favicon.ico)
     generate_inc_file_for_target(app web/${asset}
       ${ZEPHYR_BINARY_DIR}/include/generated/sensor_${asset}.gz.inc --gzip)
   endforeach()

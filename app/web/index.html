@@ -3,16 +3,16 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#182821">
-  <title>ESP32 Sensor Dashboard</title>
-  <link rel="icon" href="data:,">
+  <meta name="theme-color" content="#121022">
+  <title>Midnight Sensor Board</title>
+  <link rel="icon" href="/favicon.ico" type="image/x-icon">
   <link rel="stylesheet" href="/dashboard.css">
   <script defer src="/dashboard.js"></script>
 </head>
 <body>
   <header class="site-header">
     <div class="shell topbar">
-      <a class="brand" href="#overview"><span class="brand-mark" aria-hidden="true"></span> ESP32 <span>Sensor Dashboard</span></a>
+      <a class="brand" href="#overview"><img class="brand-mark" src="/favicon.ico" alt="" width="32" height="32"> ESP32 <span>Sensor Dashboard</span></a>
       <span id="connection" class="badge waiting" role="status">Connecting</span>
     </div>
     <nav class="shell navigation" aria-label="Dashboard views">
@@ -54,6 +54,17 @@
             <label>Weather units <select data-unit="0"></select></label>
             <label>Altitude units <select data-unit="1"></select></label>
             <label>Light units <select data-unit="2"></select></label>
+          </div>
+          <div class="altitude-calibration">
+            <h3>Calibrate altitude</h3>
+            <dl id="altitude-calibration-data" class="readings"></dl>
+            <form id="altitude-calibration-form">
+              <label>Known altitude <input id="known-altitude" type="number" step="any" required></label>
+              <label>Unit <select id="known-altitude-unit"><option value="m">Meters</option><option value="ft">Feet</option></select></label>
+              <button id="calibrate-altitude-button">Calibrate</button>
+            </form>
+            <div class="actions"><button class="secondary" data-op="reset_altitude_calibration">Reset altitude reference</button></div>
+            <p class="help" id="altitude-calibration-help">Enter the known elevation at your current location.</p>
           </div>
         </article>
         <article class="card motion-card">

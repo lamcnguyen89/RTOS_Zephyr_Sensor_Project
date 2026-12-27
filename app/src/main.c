@@ -340,23 +340,20 @@ static bool prepare_display(bool inverted)
 	return true;
 }
 
-static int format_altitude(double pressure_pa, unsigned int unit, page_rows rows)
+static int format_altitude(unsigned int unit, page_rows rows)
 {
-	const double reference_pa = CONFIG_SENSOR_DISPLAY_SEA_LEVEL_PRESSURE_PA;
+	double meters = sample.altitude_m;
+	double reference_pa = app_altitude_reference_pa(&sample.settings);
 
-	/* The standard barometric height formula assumes a standard temperature
-	 * profile. A negative result is possible when pressure exceeds the
-	 * reference. Keep it so weather-driven changes remain visible.
-	 */
-	if (pressure_pa <= 0.0) {
+	if (!isfinite(meters)) {
 		return -ERANGE;
 	}
-	double meters = elevation_barometric_altitude(pressure_pa, reference_pa);
 	bool feet = unit == 0;
 
 	snprintk(rows[0], sizeof(rows[0]), "%8.1f %s", feet ? meters / METERS_PER_FOOT : meters,
 		 feet ? "ft" : "m");
-	snprintk(rows[1], sizeof(rows[1]), "Sea lvl ref");
+	snprintk(rows[1], sizeof(rows[1]), "%s", sample.settings.altitude.reference_cpa ?
+		 "Calibrated ref" : "Sea lvl ref");
 	snprintk(rows[2], sizeof(rows[2]), "%8.2f hPa", reference_pa / 100.0);
 	return 0;
 }
@@ -376,9 +373,6 @@ static int sample_weather(void)
 
 	/* Zephyr reports pressure in kPa. */
 	sample.pressure_pa = sensor_value_to_double(&pressure) * 1000.0;
-	sample.altitude_m = sample.pressure_pa > 0 ?
-		elevation_barometric_altitude(sample.pressure_pa,
-			CONFIG_SENSOR_DISPLAY_SEA_LEVEL_PRESSURE_PA) : (double)NAN;
 
 	ret = sensor_channel_get(weather, SENSOR_CHAN_AMBIENT_TEMP, &temperature);
 	if (ret == 0) {
@@ -395,7 +389,7 @@ static int read_weather(enum page page, unsigned int unit, page_rows rows)
 {
 	if (page == ALTITUDE) {
 		return sample.pressure_status < 0 ? sample.pressure_status :
-			format_altitude(sample.pressure_pa, unit, rows);
+			format_altitude(unit, rows);
 	}
 	if (sample.weather_status < 0) {
 		return sample.weather_status;
@@ -568,6 +562,16 @@ static bool sensor_disabled(const struct app_preferences *settings, enum app_sen
 	return (settings->disabled_sensors & BIT(sensor)) != 0;
 }
 
+static void update_barometric_altitude(const struct app_preferences *settings)
+{
+	sample.altitude_m = (double)NAN;
+	if (!sensor_disabled(settings, APP_SENSOR_WEATHER) && sample.pressure_status == 0 &&
+	    isfinite(sample.pressure_pa) && sample.pressure_pa > 0) {
+		sample.altitude_m = elevation_barometric_altitude(sample.pressure_pa,
+								 app_altitude_reference_pa(settings));
+	}
+}
+
 static void sample_sensors(const struct app_preferences *settings,
 			   int weather_status, int light_status, int motion_status)
 {
@@ -590,6 +594,7 @@ static void sample_sensors(const struct app_preferences *settings,
 	if (!sensor_disabled(settings, APP_SENSOR_COMPASS)) {
 		sample.compass_status = se100_read_compass(sample.field_ut);
 	}
+	update_barometric_altitude(settings);
 }
 
 static int read_barometric_elevation(double *altitude_m)
@@ -1692,6 +1697,9 @@ static bool navigate_settings(uint16_t key, struct navigation *nav, struct app_p
 static int reset_preferences(struct navigation *nav, struct app_preferences *settings,
 			     bool display_ready)
 {
+	if (elevation_session.running && settings->altitude.reference_cpa) {
+		return -EBUSY;
+	}
 	bool was_inverted = settings->display.inverted;
 	int ret = app_settings_reset(settings);
 
@@ -2005,6 +2013,46 @@ static const char *change_preferences(const struct sensor_command *command,
 	return NULL;
 }
 
+static const char *set_altitude_calibration(const struct sensor_command *command,
+					    struct app_preferences *settings)
+{
+	if (elevation_session.running) {
+		return "elevation_running";
+	}
+	struct app_preferences updated = *settings;
+
+	updated.altitude = (struct altitude_calibration){0};
+	if (command->type == SENSOR_ALTITUDE_CALIBRATE) {
+		if (sensor_disabled(settings, APP_SENSOR_WEATHER)) {
+			return "weather_disabled";
+		}
+		if (sample.pressure_status < 0 || !isfinite(sample.pressure_pa) ||
+		    sample.pressure_pa < 1.0 || sample.pressure_pa > UINT32_MAX / 100.0) {
+			return "pressure_unavailable";
+		}
+		if (command->value < ALTITUDE_CAL_MIN_CM || command->value > ALTITUDE_CAL_MAX_CM) {
+			return "altitude_out_of_range";
+		}
+		uint32_t pressure = (uint32_t)round(sample.pressure_pa * 100.0);
+		double reference = elevation_reference_pressure(pressure / 100.0, command->value / 100.0);
+
+		if (!isfinite(reference) || reference < 1.0 || reference > UINT32_MAX / 100.0) {
+			return "altitude_out_of_range";
+		}
+		updated.altitude = (struct altitude_calibration){
+			.pressure_cpa = pressure,
+			.reference_cpa = (uint32_t)round(reference * 100.0),
+			.altitude_cm = command->value,
+		};
+	}
+	if (app_settings_save(&updated) < 0) {
+		return "settings_write_failed";
+	}
+	*settings = updated;
+	update_barometric_altitude(settings);
+	return NULL;
+}
+
 static const char *apply_command(const struct sensor_command *command, struct navigation *nav,
 				 struct app_preferences *settings, bool display_ready,
 				 int motion_status)
@@ -2023,6 +2071,9 @@ static const char *apply_command(const struct sensor_command *command, struct na
 			return "gps_disabled";
 		}
 		return se100_mark_start() ? NULL : "gps_fix_required";
+	case SENSOR_ALTITUDE_CALIBRATE:
+	case SENSOR_ALTITUDE_RESET:
+		return set_altitude_calibration(command, settings);
 	case SENSOR_ELEVATION_START:
 		if (sensor_disabled(settings, APP_SENSOR_WEATHER)) {
 			return "weather_disabled";
@@ -2068,8 +2119,14 @@ static const char *apply_command(const struct sensor_command *command, struct na
 		if (command->value != 1) {
 			return "confirmation_required";
 		}
-		return reset_preferences(nav, settings, display_ready) == 0 ?
-		       NULL : "settings_write_failed";
+		if (elevation_session.running && settings->altitude.reference_cpa) {
+			return "elevation_running";
+		}
+		if (reset_preferences(nav, settings, display_ready) < 0) {
+			return "settings_write_failed";
+		}
+		update_barometric_altitude(settings);
+		return NULL;
 	default:
 		return change_preferences(command, settings, display_ready);
 	}

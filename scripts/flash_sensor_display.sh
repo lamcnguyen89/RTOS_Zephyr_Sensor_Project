@@ -8,14 +8,15 @@ set -euo pipefail
 
 usage() {
     cat <<'EOF'
-Usage: flash_sensor_display.sh [--wifi] [--port DEVICE | --build-only]
+Usage: flash_sensor_display.sh [--wifi | --usb-only] [--port DEVICE | --build-only]
 
-Build the sensor display app and flash it onto the ESP32. This replaces the
-board's current firmware. Connect the board over USB and close serial monitors.
+Build and flash the ESP32 sensor display app with the USB dashboard and Wi-Fi
+hotspot by default. Connect the board over USB and close other serial monitors.
 
   --port DEVICE   Use this serial device (otherwise use ESP32_PORT or detect
                   the only connected Silicon Labs CP2102 adapter).
-  --wifi         Include a standalone Wi-Fi hotspot, web dashboard, and sensor API.
+  --wifi          Include the standalone Wi-Fi hotspot and web dashboard (default).
+  --usb-only      Build the USB dashboard without the Wi-Fi hotspot.
   --build-only    Build without opening a serial port or flashing the board.
   -h, --help      Show this help.
 EOF
@@ -30,7 +31,7 @@ die() {
 # Parse flags before setting up the build or trying to open a device.
 port="${ESP32_PORT:-}"
 build_only=false
-wifi=false
+wifi=true
 while (($#)); do
     case "$1" in
         --port)
@@ -39,6 +40,7 @@ while (($#)); do
             shift 2
             ;;
         --wifi) wifi=true; shift ;;
+        --usb-only) wifi=false; shift ;;
         --build-only) build_only=true; shift ;;
         -h|--help) usage; exit 0 ;;
         *) die "Unknown option: $1. See --help." ;;

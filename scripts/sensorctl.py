@@ -215,6 +215,9 @@ def environment_panels(data):
     units = data["settings"]["units"]
     imperial = units[0] == 1
     feet = units[1] == 0
+    altitude_calibration = data["settings"].get("altitude_calibration", {})
+    altitude_unit, altitude_scale = ("ft", 1 / .3048) if feet else ("m", 1)
+    source = "manual" if altitude_calibration.get("active") else "default"
     pressure = weather.get("pressure_pa")
     accel_unit, accel_scale = (("g", 1), ("m/s²", 9.80665), ("ft/s²", 9.80665 / .3048))[units[3]]
     gyro_unit, gyro_scale = (("deg/s", 1), ("rad/s", math.pi / 180), ("rpm", 1 / 6))[units[4]]
@@ -227,7 +230,9 @@ def environment_panels(data):
             f"Humidity     {measure(weather.get('humidity_pct'), '% RH')}",
             f"Pressure     {measure(pressure, 'inHg' if imperial else 'hPa', 1/3386.389 if imperial else .01)}",
             f"Altitude est {measure(weather.get('altitude_m'), 'ft' if feet else 'm', 1/.3048 if feet else 1)}",
-            f"Sea level    {measure(weather.get('reference_pa'), 'hPa', .01)}",
+            f"Sea level    {measure(altitude_calibration.get('reference_pa', weather.get('reference_pa')), 'hPa', .01)} ({source})",
+            f"Saved alt    {measure(altitude_calibration.get('altitude_m'), altitude_unit, altitude_scale)}",
+            f"Saved press  {measure(altitude_calibration.get('pressure_pa'), 'hPa', .01)}",
         ]),
         ("Light and proximity", [
             sensor_status(light["status"]),
@@ -368,7 +373,7 @@ def dashboard_panels(data, page):
 
 FOOTERS = (
     "",
-    "Units  1 Weather  2 Altitude  3 Light  4 Accel  5 Gyro",
+    "Units  1 Weather  2 Altitude  3 Light  4 Accel  5 Gyro    A Calibrate altitude  Z Reset",
     "Units  1 Position  2 Speed  3 Heading  4 Field  5 Tilt    c Level  v Tilt  x Cancel cal",
     "1–5 Units: Trip/Tilt/Return/Elevation/Walk    T Trip  E Elevation  W Walk  M Mark start",
     "1–5 Sensors    +/- Step    [/] UTC offset    h Clock    d Declination    i OLED    R Reset",
@@ -487,6 +492,22 @@ class Dashboard:
 
     def command_for(self, key):
         settings = self.data["settings"]
+        if self.tab == 1 and key in (ord("A"), ord("Z")):
+            if self.data["elevation"]["running"]:
+                self.notice = StatusLine("Stop Elevation tracking before changing the reference.", "yellow")
+                return None
+            if key == ord("Z"):
+                return "reset_altitude_calibration", {}
+            feet = settings["units"][1] == 0
+            unit = "ft" if feet else "m"
+            altitude = self.read_number(f"Known altitude ({unit}): ", float, "Enter a numeric altitude")
+            if altitude is None:
+                return None
+            meters = altitude * (.3048 if feet else 1)
+            if not math.isfinite(meters) or not -2000 <= meters <= 20000:
+                self.notice = StatusLine("Use -2000 to 20000 m or the equivalent in feet.", "yellow")
+                return None
+            return "calibrate_altitude", {"value": round(meters * 100)}
         digit = key - ord("1")
         if 0 <= digit < 5:
             if self.tab == 1:
@@ -536,7 +557,8 @@ class Dashboard:
         if key == ord("i"):
             return "set_oled_inverted", {"value": int(not settings["oled_inverted"])}
         if key == ord("d"):
-            value = self.read_declination()
+            value = self.read_number("Declination in signed arcminutes (east +, west -): ",
+                                     int, "Enter signed whole arcminutes")
             if value is not None:
                 return "set_declination_minutes", {"value": value}
         if key == ord("R"):
@@ -545,12 +567,11 @@ class Dashboard:
             self.notice = StatusLine("Press R again to reset stored preferences and calibration.", "yellow")
         return None
 
-    def read_declination(self):
+    def read_number(self, prompt, parse, error):
         screen = self.screen
         height, width = screen.getmaxyx()
-        prompt = "Declination in signed arcminutes (east +, west -): "
         if width <= len(prompt) + 8:
-            self.notice = StatusLine("Widen terminal to enter declination", "yellow")
+            self.notice = StatusLine("Widen terminal to enter a value", "yellow")
             return None
         screen.move(height - 1, 0)
         screen.clrtoeol()
@@ -558,10 +579,10 @@ class Dashboard:
         screen.timeout(-1)
         curses.echo()
         try:
-            value = screen.getstr(7).decode()
-            return int(value) if value else None
+            value = screen.getstr(min(16, width - len(prompt) - 1)).decode()
+            return parse(value) if value else None
         except ValueError:
-            self.notice = StatusLine("Enter signed whole arcminutes", "yellow")
+            self.notice = StatusLine(error, "yellow")
             return None
         finally:
             curses.noecho()

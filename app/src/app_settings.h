@@ -73,6 +73,15 @@ struct time_preferences {
 	uint8_t twelve_hour;
 };
 
+#define ALTITUDE_CAL_MIN_CM (-2000 * 100)
+#define ALTITUDE_CAL_MAX_CM (20000 * 100)
+
+struct altitude_calibration {
+	uint32_t pressure_cpa;
+	uint32_t reference_cpa; /* Zero uses the default reference. */
+	int32_t altitude_cm;
+};
+
 struct app_preferences {
 	struct display_preferences display;
 	struct compass_calibration compass;
@@ -82,7 +91,10 @@ struct app_preferences {
 	struct tilt_compass_calibration tilt_compass;
 	uint8_t walking_step_cm;
 	uint8_t fusion_units[FUSION_TOOL_COUNT];
+	struct altitude_calibration altitude;
 };
+
+double app_altitude_reference_pa(const struct app_preferences *preferences);
 
 int app_settings_load(struct app_preferences *preferences);
 int app_settings_save(const struct app_preferences *preferences);

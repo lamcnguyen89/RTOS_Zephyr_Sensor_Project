@@ -9,9 +9,21 @@
 #define GPS_CORRECTION_DEADBAND_M 4.0
 #define MAX_GPS_CORRECTION_M_PER_MS 0.00005
 
+#define BAROMETRIC_HEIGHT_M 44330.0
+#define BAROMETRIC_EXPONENT 5.255
+
+double elevation_reference_pressure(double pressure_pa, double altitude_m)
+{
+	if (!isfinite(pressure_pa) || pressure_pa <= 0 || !isfinite(altitude_m) ||
+	    altitude_m >= BAROMETRIC_HEIGHT_M) {
+		return NAN;
+	}
+	return pressure_pa / pow(1.0 - altitude_m / BAROMETRIC_HEIGHT_M, BAROMETRIC_EXPONENT);
+}
+
 double elevation_barometric_altitude(double pressure_pa, double reference_pa)
 {
-	return 44330.0 * (1.0 - pow(pressure_pa / reference_pa, 1.0 / 5.255));
+	return BAROMETRIC_HEIGHT_M * (1.0 - pow(pressure_pa / reference_pa, 1.0 / BAROMETRIC_EXPONENT));
 }
 
 void elevation_start(struct elevation *session, double barometric_m, int64_t now_ms)

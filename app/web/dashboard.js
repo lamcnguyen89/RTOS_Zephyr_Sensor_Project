@@ -18,10 +18,10 @@ const titles = {
   overview: "Overview", navigation: "GPS & Compass", tracking: "Tracking", settings: "Settings",
 };
 const chartOptions = {
-  temperature: {key: "temperature_c", source: "weather", color: "#a85c39"},
-  humidity: {key: "humidity_pct", source: "weather", color: "#507783"},
-  pressure: {key: "pressure_pa", source: "weather", color: "#34644d"},
-  light: {key: "lux", source: "light", color: "#94752e"},
+  temperature: {key: "temperature_c", source: "weather", color: "--orange"},
+  humidity: {key: "humidity_pct", source: "weather", color: "--cyan"},
+  pressure: {key: "pressure_pa", source: "weather", color: "--mint"},
+  light: {key: "lux", source: "light", color: "--yellow"},
 };
 const foot = .3048;
 const mile = 1609.344;
@@ -33,7 +33,8 @@ const commandButtons = selectAll("[data-op]:is(button)");
 const preferenceForms = selectAll("form[data-op]");
 const settingsFields = ["step", "declination", "utc-offset"].map(byId);
 const controls = [...sensorControls, ...unitControls, ...commandButtons, ...settingsFields,
-  ...selectAll("form button"), byId("clock-hours"), byId("oled-inverted")];
+  ...selectAll("form button"), byId("clock-hours"), byId("oled-inverted"),
+  byId("known-altitude"), byId("known-altitude-unit"), byId("calibrate-altitude-button")];
 const history = [];
 let snapshot;
 let poll;
@@ -137,6 +138,16 @@ function renderEnvironment(data) {
     ["Sea-level reference", display(metric(weather.reference_pa, "hPa", .01, 0, 2))],
     ["Proximity", light.saturated ? "Saturated" : light.proximity == null ? dash : `${light.proximity} / 2047`],
   ]);
+  const {altitude_calibration: calibration} = data.settings;
+  const feet = units[1] === 0;
+  rows("altitude-calibration-data", [
+    ["Source", calibration?.active ? "Manual calibration" : "Default reference"],
+    ["Saved altitude", display(metric(calibration?.altitude_m, feet ? "ft" : "m", feet ? 1 / foot : 1))],
+    ["Saved pressure", display(metric(calibration?.pressure_pa, "hPa", .01, 0, 2))],
+  ]);
+  write("altitude-calibration-help", data.elevation.running
+    ? "Stop Elevation tracking before changing the reference."
+    : "Enter the known elevation at your current location.");
   const [accelUnit, accelScale] = [["g", 1], ["m/s²", 9.80665], ["ft/s²", 9.80665 / foot]][units[3]];
   const [gyroUnit, gyroScale] = [["deg/s", 1], ["rad/s", pi / 180], ["RPM", 1 / 6]][units[4]];
   write("motion-state", motion.status === "ok" ? "Accelerometer & gyroscope" : friendly(motion.status));
@@ -259,6 +270,10 @@ function syncControls() {
       .forEach((button) => { button.disabled = !calibrating; });
     commandButtons.filter(({dataset}) => ["calibrate_level", "calibrate_tilt"].includes(dataset.op))
       .forEach((button) => { button.disabled = calibrating; });
+    byId("calibrate-altitude-button").disabled = snapshot.elevation.running ||
+      !Number.isFinite(snapshot.weather.pressure_pa);
+    document.querySelector('[data-op="reset_altitude_calibration"]').disabled =
+      snapshot.elevation.running || !settings.altitude_calibration?.active;
     byId("trip-action").disabled = !trip.running && trip.gps !== "ready";
     document.querySelector('[data-op="mark_start"]').disabled = trip.gps !== "ready";
   }
@@ -305,8 +320,11 @@ function drawChart() {
   write("chart-range", `${fmt(low)}–${fmt(high)} ${unit}`);
   canvas.setAttribute("aria-label", `${byId("chart-select").selectedOptions[0].text}: ${fmt(low)} to ${fmt(high)} ${unit}`);
 
-  pen.strokeStyle = "#d2dfd1";
-  pen.fillStyle = "#59675f";
+  const palette = getComputedStyle(canvas);
+  const colorValue = (token) => palette.getPropertyValue(token).trim();
+  pen.strokeStyle = colorValue("--line");
+  pen.fillStyle = colorValue("--muted");
+  pen.setLineDash([3, 4]);
   pen.font = "10px monospace";
   pen.textAlign = "right";
   for (let i = 0; i <= 3; i++) {
@@ -321,7 +339,8 @@ function drawChart() {
   const last = history.at(-1).time;
   const heightSpan = frame.bottom - frame.top;
   const widthSpan = frame.right - frame.left;
-  const color = chartOptions[series].color;
+  const color = colorValue(chartOptions[series].color);
+  pen.setLineDash([]);
   pen.fillStyle = pen.strokeStyle = color;
   pen.lineWidth = 2;
   pen.beginPath();
@@ -334,14 +353,16 @@ function drawChart() {
     }
     const x = last === first ? frame.right : frame.left + widthSpan * (history[i].time - first) / (last - first);
     const y = frame.bottom - heightSpan * (value - min) / (max - min);
-    if (previous) pen.lineTo(x, y);
-    else pen.moveTo(x, y);
+    if (previous) {
+      pen.lineTo(x, previous[1]);
+      pen.lineTo(x, y);
+    } else {
+      pen.moveTo(x, y);
+    }
     previous = latest = [x, y];
   }
   pen.stroke();
-  pen.beginPath();
-  pen.arc(...latest, 3, 0, 2 * pi);
-  pen.fill();
+  pen.fillRect(latest[0] - 3, latest[1] - 3, 6, 6);
 }
 
 function render() {
@@ -389,6 +410,8 @@ async function api(command) {
       motion_unavailable: "The motion sensor is unavailable.",
       weather_disabled: "Enable the weather sensor first.",
       pressure_unavailable: "Pressure readings are unavailable.",
+      elevation_running: "Stop Elevation tracking before changing the reference.",
+      altitude_out_of_range: "Enter an altitude between −2,000 and 20,000 meters.",
     }[reply.error] || String(reply.error).replaceAll("_", " "));
     return reply.data;
   } finally {
@@ -463,7 +486,7 @@ for (const button of commandButtons) {
   button.addEventListener("click", () => {
     const operation = button.dataset.op;
     if (operation === "reset_settings") {
-      if (!window.confirm("Reset saved sensor settings and compass calibration?")) return;
+      if (!window.confirm("Reset saved sensor settings, including compass and altitude calibration?")) return;
       send(operation, {value: 1});
     } else {
       send(operation);
@@ -478,6 +501,16 @@ for (const form of preferenceForms) {
     send(form.dataset.op, {value: field.valueAsNumber}, field);
   });
 }
+byId("altitude-calibration-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const input = byId("known-altitude");
+  const meters = input.valueAsNumber * (byId("known-altitude-unit").value === "ft" ? foot : 1);
+  if (!Number.isFinite(meters) || meters < -2000 || meters > 20000) {
+    feedback("Enter an altitude between −2,000 and 20,000 meters, or the equivalent in feet.", true);
+    return;
+  }
+  send("calibrate_altitude", {value: Math.round(meters * 100)});
+});
 byId("clock-hours").addEventListener("change", (event) => send("set_clock_hours", {value: Number(event.target.value)}));
 byId("oled-inverted").addEventListener("change", (event) => send("set_oled_inverted", {value: Number(event.target.checked)}));
 byId("chart-select").addEventListener("change", drawChart);

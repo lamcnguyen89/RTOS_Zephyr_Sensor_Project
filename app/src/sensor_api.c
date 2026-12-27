@@ -70,6 +70,8 @@ static const struct {
 	{"mark_start", SENSOR_MARK_START},
 	{"elevation_start", SENSOR_ELEVATION_START},
 	{"elevation_stop", SENSOR_ELEVATION_STOP},
+	{"calibrate_altitude", SENSOR_ALTITUDE_CALIBRATE, REQUEST_VALUE},
+	{"reset_altitude_calibration", SENSOR_ALTITUDE_RESET},
 	{"walk_start", SENSOR_WALK_START},
 	{"walk_stop", SENSOR_WALK_STOP},
 	{"calibrate_level", SENSOR_CAL_LEVEL},
@@ -196,7 +198,7 @@ static void write_environment(struct json_writer *writer, const struct sensor_sn
 		number(writer, s->pressure_pa, 2);
 		append(writer, ",\"altitude_m\":");
 		number(writer, s->altitude_m, 3);
-		append(writer, ",\"reference_pa\":%d", CONFIG_SENSOR_DISPLAY_SEA_LEVEL_PRESSURE_PA);
+		append(writer, ",\"reference_pa\":%.2f", app_altitude_reference_pa(&s->settings));
 	}
 	append(writer, "},");
 
@@ -330,7 +332,13 @@ static void write_settings(struct json_writer *writer, const struct sensor_snaps
 	for (size_t i = 0; i < FUSION_TOOL_COUNT; i++) {
 		append(writer, "%s%u", i ? "," : "", p->fusion_units[i]);
 	}
-	append(writer, "]}");
+	append(writer, "],\"altitude_calibration\":{\"active\":%s,\"reference_pa\":%.2f",
+	       boolean(p->altitude.reference_cpa != 0), app_altitude_reference_pa(p));
+	if (p->altitude.reference_cpa != 0) {
+		append(writer, ",\"altitude_m\":%.2f,\"pressure_pa\":%.2f",
+		       p->altitude.altitude_cm / 100.0, p->altitude.pressure_cpa / 100.0);
+	}
+	append(writer, "}}");
 }
 
 static const struct {
