@@ -304,6 +304,7 @@ Options:
   --build-only            Install tools and build; do not access/flash a board.
   --fetch-blobs-only      Retry blob downloads only; requires a prepared workspace.
   --sdk-only              Install/reuse the project SDK only.
+  --wifi-config-only      Create or update the private hotspot config only.
   --env                   When sourced, prepare the development environment only.
   -h, --help              Show this help without changing anything.
 
@@ -342,7 +343,7 @@ while (($#)); do
             esac
             shift 2 ;;
         --skip-system-packages) SKIP_PACKAGES=1; shift ;;
-        --fetch-blobs-only|--sdk-only)
+        --fetch-blobs-only|--sdk-only|--wifi-config-only)
             [[ -z "$DOWNLOAD_MODE" ]] || die 'Choose only one download-only mode.'
             DOWNLOAD_MODE="$1"; shift ;;
         --env) die 'Use: source scripts/Zephyr_RTOS_Install.sh --env' ;;
@@ -351,6 +352,53 @@ while (($#)); do
         *) die "Unknown option: $1 (use --help)." ;;
     esac
 done
+
+configure_wifi() (
+    local target="$WORKSPACE/app/wifi.conf"
+    local source="$WORKSPACE/app/wifi.conf.example"
+    local password='' temp
+    local LC_ALL=C
+
+    if [[ -f "$target" ]]; then
+        if [[ "$DOWNLOAD_MODE" != --wifi-config-only ]]; then
+            printf 'Using existing app/wifi.conf.\n'
+            return
+        fi
+        source="$target"
+    fi
+    [[ -r "$source" ]] || die 'Missing app/wifi.conf.example. Restore it from the project checkout.'
+    if [[ -t 0 ]]; then
+        while true; do
+            if ! IFS= read -rs -p 'Hotspot password (8–63 ASCII characters, Enter for random): ' password; then
+                die 'No hotspot password input received.'
+            fi
+            printf '\n'
+            [[ -z "$password" || "$password" =~ ^[[:print:]]{8,63}$ ]] && break
+            printf 'Enter 8–63 printable ASCII characters, or leave it blank.\n'
+        done
+    elif [[ -f "$target" ]]; then
+        printf 'Using existing app/wifi.conf. Run interactively to change its password.\n'
+        return
+    fi
+    # Escape a Kconfig string without passing the password to another process.
+    password=${password//\\/\\\\}
+    password=${password//\"/\\\"}
+    umask 077
+    temp="$(mktemp "$WORKSPACE/app/.wifi-conf.XXXXXXXX")"
+    trap 'rm -f -- "$temp"' EXIT
+    {
+        sed '/^CONFIG_SENSOR_WIFI_PASSWORD=/d' "$source"
+        printf 'CONFIG_SENSOR_WIFI_PASSWORD="%s"\n' "$password"
+    } > "$temp"
+    mv -f -- "$temp" "$target"
+    printf 'Saved private app/wifi.conf.\n'
+)
+
+if [[ "$DOWNLOAD_MODE" == --wifi-config-only ]]; then
+    stage 'Wi-Fi hotspot configuration'
+    configure_wifi
+    exit 0
+fi
 
 # Validate the host and requested timeout before creating files or running sudo.
 [[ "$VERIFY_TIMEOUT" =~ ^[1-9][0-9]{0,2}$ ]] && ((VERIFY_TIMEOUT <= 600)) \
@@ -386,6 +434,9 @@ case "$DOWNLOAD_MODE" in
         install_sdk
         exit 0 ;;
 esac
+
+stage 'Wi-Fi hotspot configuration'
+configure_wifi
 
 if (( ! SKIP_PACKAGES )); then
     stage 'Ubuntu packages'

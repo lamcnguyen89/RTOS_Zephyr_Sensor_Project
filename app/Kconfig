@@ -13,3 +13,11 @@ config SENSOR_DISPLAY_SEA_LEVEL_PRESSURE_PA
 config SENSOR_API_HOTSPOT
 	bool "Serve the sensor API over an ESP32 access point"
 	default n
+
+config SENSOR_WIFI_PASSWORD
+	string "WPA2 password for the standalone hotspot"
+	depends on SENSOR_API_HOTSPOT
+	default ""
+	help
+	  Set an 8 to 63 character printable ASCII passphrase. Leave empty to
+	  generate a new password at boot and display it on the USB console.

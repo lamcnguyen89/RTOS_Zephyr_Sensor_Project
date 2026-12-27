@@ -15,7 +15,7 @@ board's current firmware. Connect the board over USB and close serial monitors.
 
   --port DEVICE   Use this serial device (otherwise use ESP32_PORT or detect
                   the only connected Silicon Labs CP2102 adapter).
-  --wifi         Include a standalone Wi-Fi hotspot and HTTP sensor API.
+  --wifi         Include a standalone Wi-Fi hotspot, web dashboard, and sensor API.
   --build-only    Build without opening a serial port or flashing the board.
   -h, --help      Show this help.
 EOF
@@ -52,7 +52,10 @@ build_dir="$project_root/build/sensor-display"
 build_args=()
 if [[ "$wifi" == true ]]; then
     build_dir="$project_root/build/sensor-display-wifi"
-    build_args=(-- -DEXTRA_CONF_FILE="$project_root/app/wifi.conf")
+    wifi_conf="$project_root/app/wifi.conf"
+    [[ -f "$wifi_conf" ]] ||
+        die 'Missing app/wifi.conf. Run ./scripts/Zephyr_RTOS_Install.sh --wifi-config-only.'
+    build_args=(-- "-DEXTRA_CONF_FILE=$wifi_conf")
 fi
 export ZEPHYR_BASE="$project_root/zephyr"
 export ZEPHYR_TOOLCHAIN_VARIANT=zephyr

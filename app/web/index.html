@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#182821">
+  <title>ESP32 Sensor Dashboard</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/dashboard.css">
+  <script defer src="/dashboard.js"></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="shell topbar">
+      <a class="brand" href="#overview"><span class="brand-mark" aria-hidden="true"></span> ESP32 <span>Sensor Dashboard</span></a>
+      <span id="connection" class="badge waiting" role="status">Connecting</span>
+    </div>
+    <nav class="shell navigation" aria-label="Dashboard views">
+      <a href="#overview" aria-current="page">Overview</a>
+      <a href="#navigation">GPS &amp; Compass</a>
+      <a href="#tracking">Tracking</a>
+      <a href="#settings">Settings</a>
+    </nav>
+  </header>
+
+  <main class="shell">
+    <section class="intro" aria-labelledby="view-title">
+      <div><h1 id="view-title">Overview</h1><p id="freshness">Waiting for the first sensor update.</p></div>
+      <div class="uptime"><span>Device uptime</span><strong id="uptime">—</strong></div>
+    </section>
+    <div id="feedback" role="status" class="feedback" hidden></div>
+
+    <section id="overview" class="view" aria-labelledby="view-title">
+      <div class="metrics">
+        <article class="metric orange"><h2>Temperature</h2><p><strong id="temp">—</strong><span id="temp-unit"></span></p><span id="weather-state" class="detail"></span></article>
+        <article class="metric blue"><h2>Humidity</h2><p><strong id="humidity">—</strong><span>% RH</span></p><span id="pressure-summary" class="detail"></span></article>
+        <article class="metric yellow"><h2>Ambient light</h2><p><strong id="light-level">—</strong><span id="light-level-unit"></span></p><span id="light-state" class="detail"></span></article>
+        <article class="metric green"><h2>GPS reception</h2><p class="gps-summary" id="gps-summary">—</p><span id="gps-note" class="detail"></span></article>
+      </div>
+      <div class="overview-grid">
+        <article class="card chart-card">
+          <div class="card-head">
+            <div><h2>Sensor trend</h2><p>Last 60 samples in this browser</p></div>
+            <label class="sr-only" for="chart-select">Chart reading</label>
+            <select id="chart-select"><option value="temperature">Temperature</option><option value="humidity">Humidity</option><option value="pressure">Pressure</option><option value="light">Ambient light</option></select>
+          </div>
+          <div class="plot"><canvas id="chart" role="img" aria-label="Recent sensor readings"></canvas><p id="chart-empty">Waiting for readings</p></div>
+          <div class="chart-footer"><span id="chart-range">—</span><span>Latest sample →</span></div>
+        </article>
+        <article class="card">
+          <div class="card-head"><div><h2>Environment</h2><p>Pressure, altitude &amp; proximity</p></div></div>
+          <dl id="environment-data" class="readings"></dl>
+          <div class="control-grid">
+            <label>Weather units <select data-unit="0"></select></label>
+            <label>Altitude units <select data-unit="1"></select></label>
+            <label>Light units <select data-unit="2"></select></label>
+          </div>
+        </article>
+        <article class="card motion-card">
+          <div class="card-head"><div><h2>Motion</h2><p id="motion-state">Accelerometer &amp; gyroscope</p></div></div>
+          <div id="motion-data" class="axes"></div>
+          <div class="control-grid">
+            <label>Acceleration units <select data-unit="3"></select></label>
+            <label>Gyroscope units <select data-unit="4"></select></label>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <section id="navigation" class="view details-grid" aria-labelledby="view-title" hidden>
+      <article class="card"><div class="card-head"><div><h2>GPS position &amp; motion</h2><p id="gps-state"></p></div></div><dl id="gps-data" class="readings"></dl>
+        <div class="control-grid"><label>Coordinate format <select data-unit="5"></select></label><label>GPS motion units <select data-unit="6"></select></label></div>
+      </article>
+      <article class="card"><div class="card-head"><div><h2>Compass</h2><p id="compass-state"></p></div></div><dl id="compass-data" class="readings"></dl>
+        <div class="control-grid"><label>Level heading <select data-unit="7"></select></label><label>Tilt heading <select data-fusion="1"></select></label><label>Magnetic field <select data-unit="8"></select></label></div>
+      </article>
+      <article class="card full-width"><div class="card-head"><div><h2>Compass calibration</h2><p id="calibration-state"></p></div></div><dl id="calibration-data" class="readings"></dl>
+        <div class="actions"><button data-op="calibrate_level">Calibrate level</button><button data-op="calibrate_tilt">Calibrate tilt</button><button class="secondary" data-op="cancel_calibration">Cancel</button></div>
+        <p class="help">For level calibration, keep the assembly flat and turn it through 360°. For tilt calibration, slowly rotate it through all three axes.</p>
+      </article>
+    </section>
+
+    <section id="tracking" class="view details-grid" aria-labelledby="view-title" hidden>
+      <article class="card"><div class="card-head"><div><h2>Trip</h2><p id="trip-state"></p></div><button id="trip-action" data-op="trip_start">Start trip</button></div><dl id="trip-data" class="readings"></dl><div class="control-grid"><label>Trip units <select data-fusion="0"></select></label></div></article>
+      <article class="card"><div class="card-head"><div><h2>Walking distance</h2><p id="walking-state"></p></div><button id="walking-action" data-op="walk_start">Start walk</button></div><dl id="walking-data" class="readings"></dl><div class="control-grid"><label>Walking units <select data-fusion="4"></select></label></div></article>
+      <article class="card"><div class="card-head"><div><h2>Elevation</h2><p id="elevation-state"></p></div><button id="elevation-action" data-op="elevation_start">Start tracking</button></div><dl id="elevation-data" class="readings"></dl><div class="control-grid"><label>Elevation units <select data-fusion="3"></select></label></div></article>
+      <article class="card"><div class="card-head"><div><h2>Return to start</h2><p id="return-state"></p></div><button data-op="mark_start">Mark start</button></div><dl id="return-data" class="readings"></dl><div class="control-grid"><label>Distance units <select data-fusion="2"></select></label></div></article>
+    </section>
+
+    <section id="settings" class="view details-grid" aria-labelledby="view-title" hidden>
+      <article class="card"><div class="card-head"><div><h2>Sensors</h2><p>These settings apply on the ESP32.</p></div></div>
+        <div class="switches">
+          <label>Weather <input type="checkbox" role="switch" data-sensor="0"></label>
+          <label>Light &amp; proximity <input type="checkbox" role="switch" data-sensor="1"></label>
+          <label>Motion <input type="checkbox" role="switch" data-sensor="2"></label>
+          <label>GPS <input type="checkbox" role="switch" data-sensor="3"></label>
+          <label>Compass <input type="checkbox" role="switch" data-sensor="4"></label>
+          <label>OLED inversion <input type="checkbox" role="switch" id="oled-inverted"></label>
+        </div>
+      </article>
+      <article class="card"><div class="card-head"><div><h2>Device preferences</h2></div></div>
+        <div class="preference-forms">
+          <form data-op="set_step_cm"><label>Step length (cm) <input id="step" type="number" min="20" max="150" step="1" required name="value"></label><button class="secondary">Save</button></form>
+          <form data-op="set_declination_minutes"><label>Declination (arcminutes) <input id="declination" type="number" min="-10800" max="10800" step="1" required name="value"></label><button class="secondary">Save</button></form>
+          <form data-op="set_utc_offset_minutes"><label>UTC offset (minutes) <input id="utc-offset" type="number" min="-720" max="840" step="15" required name="value"></label><button class="secondary">Save</button></form>
+          <label>Clock format <select id="clock-hours"><option value="24">24-hour</option><option value="12">12-hour</option></select></label>
+        </div>
+        <p class="help">Use positive arcminutes for east and negative for west.</p>
+        <div class="actions"><button class="danger secondary" data-op="reset_settings">Reset saved settings</button></div>
+      </article>
+    </section>
+  </main>
+</body>
+</html>

@@ -17,8 +17,10 @@ From the project root, run these commands in order:
 ./scripts/flash_sensor_display.sh
 ```
 
-The first script installs the Zephyr tools and flashes a Hello World test.
-The second builds and flashes the sensor display app. If Zephyr is already
+The first script creates the private `app/wifi.conf`, then installs the Zephyr
+tools and flashes a Hello World test. It prompts for a hotspot password when
+creating the config. The second script builds and flashes the sensor display
+app. If Zephyr is already
 set up for this project, run only the second command. [Full installation guide](Documentation/Installing_Zephyr_RTOS_ESP32.md)
 
 ## USB terminal dashboard and sensor API
@@ -50,13 +52,46 @@ You can also read snapshots for scripts or send individual commands.
 
 ### Standalone Wi-Fi
 
-Build and flash with `./scripts/flash_sensor_display.sh --wifi` to add a
-router-free hotspot while keeping the USB dashboard available. The ESP32
-prints the current WPA2 password on the 115200-baud serial console at boot.
-Open the serial monitor and press **EN** to see the startup message again.
-Join **Sensor-ESP32** and make an HTTP request to **http://192.168.4.1/api/v1**.
-If your phone reports that the network has no internet, keep the local
-connection. The hotspot password changes when the board reboots.
+Build and flash with `./scripts/flash_sensor_display.sh --wifi` to add the
+web dashboard and a router-free hotspot. The USB dashboard is also available
+with this build.
+
+1. Use the password you chose during installation. The installer saves it
+   as `CONFIG_SENSOR_WIFI_PASSWORD` in the Git-ignored `app/wifi.conf`. With no configured password, the board generates
+   one on each boot. In that case, open
+   the 115200-baud serial console and press **EN** to see it in the startup log.
+2. Join **Sensor-ESP32** on your phone or computer. If the device reports that
+   the network has no internet, stay connected to it.
+3. Open **http://sensor-esp32.local/**. If your device cannot resolve the
+   local name, open **http://192.168.4.1/**.
+
+A fresh clone includes [the Wi-Fi template](app/wifi.conf.example).
+The installer creates `app/wifi.conf` from that template. Choose 8 to 63
+printable ASCII characters at the hidden password prompt, or press **Enter**
+for a random password at each boot. A noninteractive install creates the file
+with a blank password. An existing config is preserved on a normal installer run.
+
+If the Zephyr tools are already installed, create the file or change its
+password without flashing Hello World:
+
+```bash
+./scripts/Zephyr_RTOS_Install.sh --wifi-config-only
+./scripts/flash_sensor_display.sh --wifi
+```
+
+To rename the address, edit `CONFIG_NET_HOSTNAME` in your generated `app/wifi.conf`
+and rebuild and flash with `--wifi`. Use a single label of letters, numbers,
+and hyphens, without `.local`. For example, `CONFIG_NET_HOSTNAME="trail-sensors"`
+gives **http://trail-sensors.local/**. The Wi-Fi network name is still
+**Sensor-ESP32**.
+
+The dashboard serves all of its HTML, CSS, and JavaScript from the ESP32.
+The browser refreshes readings about once a second and holds the last 60
+chart samples. Use **GPS & Compass** for fix status and calibration,
+**Tracking** for Trip, Walking, Elevation, and Return to Start, and
+**Settings** for sensor switches and device preferences.
+
+The JSON API is also available directly.
 
 ```bash
 curl http://192.168.4.1/api/v1
@@ -64,9 +99,6 @@ curl -H 'Content-Type: application/json' \
     --data '{"v":1,"id":7,"op":"get_state","group":"gps"}' \
     http://192.168.4.1/api/v1
 ```
-
-The HTTP endpoint returns JSON. A web dashboard or BLE client can use the
-same data and operation names through its own transport.
 
 ### Protocol version 1
 

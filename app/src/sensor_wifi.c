@@ -15,6 +15,10 @@ LOG_MODULE_REGISTER(sensor_wifi);
 
 #define HOTSPOT_SSID "Sensor-ESP32"
 #define HOTSPOT_ADDRESS "192.168.4.1"
+#define PASSWORD_LENGTH (sizeof(CONFIG_SENSOR_WIFI_PASSWORD) - 1)
+
+BUILD_ASSERT(PASSWORD_LENGTH == 0 || (PASSWORD_LENGTH >= 8 && PASSWORD_LENGTH <= 63),
+	     "CONFIG_SENSOR_WIFI_PASSWORD must be empty or contain 8 to 63 characters");
 
 HTTP_SERVER_REGISTER_HEADER_CAPTURE(sensor_content_type, "Content-Type");
 
@@ -105,22 +109,87 @@ static struct http_resource_detail_dynamic api_resource = {
 };
 HTTP_RESOURCE_DEFINE(sensor_api_resource, sensor_service, "/api/v1", &api_resource);
 
+/* Serve compressed assets directly from flash. All dependencies are local. */
+static const uint8_t dashboard_html[] = {
+#include "sensor_index.html.gz.inc"
+};
+static const uint8_t dashboard_css[] = {
+#include "sensor_dashboard.css.gz.inc"
+};
+static const uint8_t dashboard_js[] = {
+#include "sensor_dashboard.js.gz.inc"
+};
+
+#define DASHBOARD_RESOURCE(name, path, mime, bytes)                                                \
+	static struct http_resource_detail_static name##_detail = {                               \
+		.common = {                                                                       \
+			.type = HTTP_RESOURCE_TYPE_STATIC,                                        \
+			.bitmask_of_supported_http_methods = BIT(HTTP_GET),                        \
+			.content_type = mime,                                                      \
+			.content_encoding = "gzip",                                               \
+		},                                                                                \
+		.static_data = bytes,                                                             \
+		.static_data_len = sizeof(bytes),                                                 \
+	};                                                                                        \
+	HTTP_RESOURCE_DEFINE(name, sensor_service, path, &name##_detail)
+
+DASHBOARD_RESOURCE(sensor_dashboard, "/", "text/html; charset=utf-8", dashboard_html);
+DASHBOARD_RESOURCE(sensor_styles, "/dashboard.css", "text/css; charset=utf-8", dashboard_css);
+DASHBOARD_RESOURCE(sensor_scripts, "/dashboard.js", "text/javascript; charset=utf-8", dashboard_js);
+
+static struct net_mgmt_event_callback hotspot_events;
+
+static void hotspot_event(struct net_mgmt_event_callback *callback, uint64_t event,
+			  struct net_if *iface)
+{
+	ARG_UNUSED(callback);
+	if (iface != net_if_get_wifi_sap()) {
+		return;
+	}
+	switch (event) {
+	case NET_EVENT_WIFI_AP_STA_CONNECTED:
+		LOG_INF("A client joined the hotspot");
+		break;
+	case NET_EVENT_WIFI_AP_STA_DISCONNECTED:
+		LOG_INF("A client left the hotspot");
+		break;
+	case NET_EVENT_WIFI_AP_DISABLE_RESULT:
+		LOG_WRN("The hotspot stopped");
+		break;
+	default:
+		break;
+	}
+}
+
 static int hotspot_start(void)
 {
 	struct net_if *iface = net_if_get_wifi_sap();
 	struct in_addr address, mask, pool;
-	static char password[25];
-	uint8_t random[12];
+	static char generated_password[25];
+	const char *password = CONFIG_SENSOR_WIFI_PASSWORD;
+	int ret;
 
 	if (iface == NULL) {
 		return -ENODEV;
 	}
-	int ret = sys_csrand_get(random, sizeof(random));
+	if (PASSWORD_LENGTH == 0) {
+		uint8_t random[12];
 
-	if (ret < 0) {
-		return ret;
+		ret = sys_csrand_get(random, sizeof(random));
+		if (ret < 0) {
+			return ret;
+		}
+		bin2hex(random, sizeof(random), generated_password, sizeof(generated_password));
+		password = generated_password;
+	} else {
+		for (const unsigned char *character = (const unsigned char *)password;
+		     *character != '\0'; character++) {
+			if (*character < 0x20 || *character > 0x7e) {
+				LOG_ERR("CONFIG_SENSOR_WIFI_PASSWORD must use printable ASCII");
+				return -EINVAL;
+			}
+		}
 	}
-	bin2hex(random, sizeof(random), password, sizeof(password));
 
 	net_addr_pton(AF_INET, HOTSPOT_ADDRESS, &address);
 	net_addr_pton(AF_INET, "255.255.255.0", &mask);
@@ -130,11 +199,19 @@ static int hotspot_start(void)
 		return -EADDRNOTAVAIL;
 	}
 
+	/* DHCP advertises the AP as the gateway for its local subnet. */
+	net_if_ipv4_set_gw(iface, &address);
+	net_mgmt_init_event_callback(&hotspot_events, hotspot_event,
+				     NET_EVENT_WIFI_AP_STA_CONNECTED |
+				     NET_EVENT_WIFI_AP_STA_DISCONNECTED |
+				     NET_EVENT_WIFI_AP_DISABLE_RESULT);
+	net_mgmt_add_event_callback(&hotspot_events);
+
 	struct wifi_connect_req_params access_point = {
 		.ssid = (const uint8_t *)HOTSPOT_SSID,
 		.ssid_length = sizeof(HOTSPOT_SSID) - 1,
 		.psk = (const uint8_t *)password,
-		.psk_length = sizeof(password) - 1,
+		.psk_length = strlen(password),
 		.security = WIFI_SECURITY_TYPE_PSK,
 		.channel = 6,
 		.band = WIFI_FREQ_BAND_2_4_GHZ,
@@ -152,8 +229,12 @@ static int hotspot_start(void)
 	if (ret < 0) {
 		return ret;
 	}
-	LOG_INF("Hotspot %s password %s. API http://%s/api/v1", HOTSPOT_SSID, password,
-		HOTSPOT_ADDRESS);
+	if (PASSWORD_LENGTH == 0) {
+		LOG_INF("Hotspot %s password %s", HOTSPOT_SSID, password);
+	} else {
+		LOG_INF("Hotspot %s is using the configured password", HOTSPOT_SSID);
+	}
+	LOG_INF("Dashboard http://" CONFIG_NET_HOSTNAME ".local/ or http://" HOTSPOT_ADDRESS "/");
 	return 0;
 }
 

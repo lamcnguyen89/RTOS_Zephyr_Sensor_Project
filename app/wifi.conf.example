@@ -1,0 +1,45 @@
+# Optional standalone hotspot and HTTP API. No upstream Wi-Fi connection.
+CONFIG_SENSOR_API_HOTSPOT=y
+# The installer writes the hotspot password in the generated, Git-ignored wifi.conf.
+CONFIG_SENSOR_WIFI_PASSWORD=""
+CONFIG_WIFI=y
+# Wi-Fi startup and client association share this heap with the application.
+CONFIG_HEAP_MEM_POOL_SIZE=57344
+# Bound driver queues for the small local dashboard.
+CONFIG_ESP32_WIFI_DYNAMIC_RX_BUFFER_NUM=16
+CONFIG_ESP32_WIFI_DYNAMIC_TX_BUFFER_NUM=16
+CONFIG_NETWORKING=y
+CONFIG_NET_IPV4=y
+CONFIG_NET_TCP=y
+CONFIG_NET_UDP=y
+CONFIG_NET_SOCKETS=y
+CONFIG_NET_DHCPV4_SERVER=y
+# DHCP address probing runs on the system work queue.
+CONFIG_SYSTEM_WORKQUEUE_STACK_SIZE=4096
+CONFIG_STACK_SENTINEL=y
+# DHCP and mDNS receive callbacks share the socket-service thread.
+CONFIG_NET_SOCKETS_SERVICE_STACK_SIZE=5120
+CONFIG_NET_MGMT=y
+CONFIG_NET_MGMT_EVENT=y
+CONFIG_HTTP_SERVER=y
+CONFIG_HTTP_SERVER_CAPTURE_HEADERS=y
+CONFIG_HTTP_SERVER_NUM_SERVICES=1
+CONFIG_HTTP_SERVER_MAX_CLIENTS=2
+CONFIG_HTTP_SERVER_MAX_STREAMS=1
+CONFIG_HTTP_SERVER_STACK_SIZE=5120
+CONFIG_HTTP_SERVER_CLIENT_BUFFER_SIZE=1024
+CONFIG_ENTROPY_GENERATOR=y
+# DHCP socket, HTTP listener and event descriptor, plus HTTP clients.
+CONFIG_ZVFS_OPEN_MAX=12
+CONFIG_ZVFS_POLL_MAX=8
+
+# Change this single DNS label to rename the dashboard's .local address.
+CONFIG_NET_HOSTNAME_ENABLE=y
+CONFIG_NET_HOSTNAME="sensor-esp32"
+CONFIG_MDNS_RESPONDER=y
+CONFIG_MDNS_RESPONDER_TTL=120
+# The HTTP server and mDNS socket service each need a wakeup descriptor.
+CONFIG_ZVFS_EVENTFD_MAX=2
+# Reserve contexts for DHCP, mDNS, and short-lived browser connections.
+CONFIG_NET_MAX_CONTEXTS=12
+CONFIG_NET_MAX_CONN=16

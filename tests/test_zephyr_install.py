@@ -211,11 +211,12 @@ class WorkflowTests(unittest.TestCase):
             workspace = root / 'workspace'
             bin_dir = root / 'bin'
             bin_dir.mkdir()
-            for relative in ['.west', '.venv/bin', 'zephyr', 'scripts', 'zephyr-sdk-0.17.2']:
+            for relative in ['.west', '.venv/bin', 'zephyr', 'scripts', 'zephyr-sdk-0.17.2', 'app']:
                 (workspace / relative).mkdir(parents=True, exist_ok=True)
             for script in ['Zephyr_RTOS_Install.sh']:
                 shutil.copy2(SCRIPTS / script, workspace / 'scripts' / script)
             shutil.copy2(SCRIPTS.parent / 'requirements-esp32.txt', workspace)
+            shutil.copy2(SCRIPTS.parent / 'app/wifi.conf.example', workspace / 'app')
             sdk = workspace / 'zephyr-sdk-0.17.2'
             (sdk / 'sdk_version').write_text('0.17.2')
             (sdk / '.project-setup-complete').touch()

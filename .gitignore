@@ -97,3 +97,8 @@ __pycache__/
 # Operating system files
 .DS_Store
 Thumbs.db
+
+# Local hotspot credentials
+/app/wifi.local.conf
+/app/wifi.conf
+/app/.wifi-conf.*
