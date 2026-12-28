@@ -94,6 +94,13 @@ __pycache__/
 .vscode/
 .idea/
 
+# Android Gradle caches, build output, and local SDK configuration
+/Android_App_ESP32_Sensor/.gradle/
+/Android_App_ESP32_Sensor/.kotlin/
+/Android_App_ESP32_Sensor/**/build/
+/Android_App_ESP32_Sensor/local.properties
+/Android_App_ESP32_Sensor/**/*.iml
+
 # Operating system files
 .DS_Store
 Thumbs.db

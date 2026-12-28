@@ -74,6 +74,8 @@ struct sensor_command {
 };
 
 void sensor_api_publish(const struct sensor_snapshot *snapshot);
+/* Return false until the application has published its first sample. */
+bool sensor_api_get_snapshot(struct sensor_snapshot *snapshot);
 bool sensor_api_take_command(struct sensor_command *command);
 void sensor_api_finish_command(const char *error);
 

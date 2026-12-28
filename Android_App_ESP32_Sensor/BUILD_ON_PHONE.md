@@ -1,4 +1,4 @@
-# Build and install ESP32 Weather on your phone
+# Build and install Midnight Sensor Display on your phone
 
 Android Studio can build, install, and launch the app on your phone over USB. Once installed, the app receives temperature, humidity, and pressure from the ESP32 over Bluetooth.
 
@@ -20,13 +20,14 @@ If you’ve already enabled USB debugging and authorized this computer, plug in 
 
 1. In Android Studio’s top toolbar, select the **app** run configuration.
 2. Select your **Pixel 3a XL** in the device dropdown.
-3. Click **Run ▶**. Android Studio builds a debug APK, installs it, and opens **ESP32 Weather** on the phone. After changing the code, save the files and click **Run ▶** again to install the updated build. See [Build and run your app](https://developer.android.com/studio/run).
+3. Click **Run ▶**. Android Studio builds a debug APK, installs it, and opens **Midnight Sensor Display** on the phone. After changing the code, save the files and click **Run ▶** again to install the updated build. See [Build and run your app](https://developer.android.com/studio/run).
 
 ## Check the live readings
 
 1. Make sure the ESP32 is powered on and running the Bluetooth-enabled firmware. If nRF Connect is connected to **Sensor-ESP32**, tap **Disconnect** there first. The ESP32 accepts one BLE client at a time.
-2. Open **ESP32 Weather**, tap **Connect**, and allow **Nearby devices** access if prompted.
-3. Look for **Live** and the temperature, humidity, and pressure readings. You can unplug the phone’s USB cable after installation and keep receiving readings over Bluetooth.
+2. Open **Midnight Sensor Display**. The dashboard opens and connects automatically. Allow **Nearby devices** access if prompted. If Android asks you to pair, leave contacts and call-history sharing unchecked and tap **Pair**.
+3. Look for **Live** and the current readings. Use the dashboard tabs for motion and light readings, GPS and compass, tracking, calibration, and device settings. You can unplug the phone’s USB cable after installation and keep receiving readings over Bluetooth.
+4. If a connection fails, tap **Connect** above the dashboard to retry. Flash the current ESP32 firmware if the app asks for an update.
 
 ## Troubleshooting
 

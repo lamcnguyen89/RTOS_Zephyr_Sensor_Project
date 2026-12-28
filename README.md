@@ -19,8 +19,8 @@ From the project root, run these commands in order:
 
 The first script creates the private `app/wifi.conf`, then installs the Zephyr
 tools and flashes a Hello World test. It prompts for a hotspot password when
-creating the config. The second script builds and flashes the app with both the USB dashboard and
-the standalone Wi-Fi web dashboard. If Zephyr is already
+creating the config. The second script builds and flashes the app with the USB
+dashboard, standalone Wi-Fi web dashboard, and Bluetooth LE telemetry. If Zephyr is already
 set up for this project, run only the second command. [Full installation guide](Documentation/Installing_Zephyr_RTOS_ESP32.md)
 
 ## USB terminal dashboard and sensor API
@@ -52,8 +52,9 @@ You can also read snapshots for scripts or send individual commands.
 
 ### Standalone Wi-Fi
 
-Run `./scripts/flash_sensor_display.sh` to flash the USB dashboard and the
-router-free Wi-Fi web dashboard together. Use `--usb-only` to omit the hotspot.
+Run `./scripts/flash_sensor_display.sh` to flash the USB dashboard, router-free
+Wi-Fi web dashboard, and Bluetooth LE telemetry together. Use `--usb-only` for
+the USB dashboard by itself.
 
 1. Use the password you chose during installation. The installer saves it
    as `CONFIG_SENSOR_WIFI_PASSWORD` in the Git-ignored `app/wifi.conf`. With no configured password, the board generates
@@ -125,7 +126,7 @@ The request limit is 256 bytes, excluding serial framing.
 Every request includes `v: 1`, a nonnegative integer `id`, and `op`.
 Responses include the same ID and either `ok: true` or `ok: false` with an
 `error` code. `get_state` accepts an optional `group` of `environment`,
-`gps`, `tools`, `settings`, or `all` (default). Measurements include unit
+`gps`, `tools`, `settings`, `bluetooth`, or `all` (default). Measurements include unit
 suffixes in their field names. The snapshot's `sampled_ms` and `age_ms` use
 device monotonic time. A missing field or JSON `null` means a value is
 unavailable. Check sensor and fix statuses before using measurements.
@@ -140,6 +141,57 @@ unavailable. Check sensor and fix statuses before using measurements.
 | `set_units` | `slot` 0–8 for Environment, Altitude, Light, Accel, Gyro, GPS Position, GPS Motion, Compass, Field. `value` is the zero-based option in the tables below, with Compass direction at index 3. |
 | `set_fusion_units` | `slot` 0–4 for Trip, Tilt Compass, Return Start, Elevation, Walking. `value` is the zero-based option listed below. |
 | `set_oled_inverted`, `reset_settings` | `value` 0 or 1 for inversion. Reset requires `value: 1` and clears saved preferences and calibration. |
+
+## Bluetooth LE telemetry
+
+The default firmware advertises as **Sensor-ESP32**. On an Android phone, open
+[nRF Connect for Mobile](https://www.nordicsemi.com/Products/Development-tools/nRF-Connect-for-mobile),
+scan for the ESP32, connect, and enable notifications on the weather
+characteristic. The ESP32 supports one BLE client and queues a reading about
+once a second while it is subscribed. The characteristic also supports a
+direct read.
+
+- Service UUID `f0909608-3c12-40af-8fda-06757647351f`
+- Weather characteristic UUID `f0909609-3c12-40af-8fda-06757647351f`
+
+The version 1 payload is 14 bytes, little-endian. An unset validity bit means
+the corresponding reading is unavailable. A disconnected client should clear
+its live-reading status.
+
+| Offset | Type | Field |
+| --- | --- | --- |
+| 0 | uint8 | Format version (1) |
+| 1 | uint8 | Flags. Bits 0, 1, and 2 mark valid temperature, humidity, and pressure. Bit 3 means weather is disabled. |
+| 2 | uint32 | Sample monotonic uptime in milliseconds, wraps after about 49.7 days |
+| 6 | int16 | Temperature in hundredths of a degree Celsius |
+| 8 | uint16 | Relative humidity in hundredths of a percent |
+| 10 | uint32 | Pressure in pascals |
+
+Open **Settings → Bluetooth** in the web or USB dashboard to see whether the
+device is advertising, connected, or streaming, along with notification counts
+and recent error codes. Queued notifications count successful submissions to
+the BLE stack. Use the USB console at 115200 baud for startup and connection
+logs, or stream the diagnostic group as JSON.
+
+```bash
+.venv/bin/python scripts/sensorctl.py json --group bluetooth --follow
+curl -H 'Content-Type: application/json' \
+    --data '{"v":1,"id":1,"op":"get_state","group":"bluetooth"}' \
+    http://192.168.4.1/api/v1
+```
+
+### Midnight Sensor Display Android app
+
+Open `Android_App_ESP32_Sensor` in Android Studio and run the app on a physical
+Android phone. Disconnect nRF Connect first, then open **Midnight Sensor Display**.
+The app opens the full dashboard and connects automatically. Grant the
+requested Bluetooth permission and accept the Android pairing prompt if it
+appears. If a connection fails, tap **Connect** above the dashboard to retry.
+
+The dashboard includes environment and motion readings, GPS and compass,
+tracking, calibration, and settings. The dashboard sends the same
+`/api/v1` requests and commands over an encrypted BLE connection, so settings
+and tracking changes are visible from the web and USB dashboards too.
 
 ## Controls and units
 

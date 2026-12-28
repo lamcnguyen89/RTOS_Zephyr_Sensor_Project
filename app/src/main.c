@@ -1885,6 +1885,7 @@ static bool navigate(uint16_t key, struct navigation *nav, struct app_preference
 	}
 }
 
+/* Add application state to the sensor readings before handing a copy to the transports. */
 static void publish_snapshot(const struct app_preferences *settings)
 {
 	sample.settings = *settings;
@@ -2194,6 +2195,7 @@ int main(void)
 
 		se100_poll_gps();
 		sample_sensors(&settings, weather_status, light_status, motion_status);
+		/* Remote actions run on the same thread that owns settings and tracking. */
 		struct sensor_command command;
 		bool has_command = sensor_api_take_command(&command);
 		const char *command_error = NULL;
@@ -2210,6 +2212,7 @@ int main(void)
 		poll_elevation(&settings);
 		poll_walking(&settings, motion_status);
 		poll_compass_calibration(&settings);
+		/* Make the updated state visible before acknowledging the command. */
 		publish_snapshot(&settings);
 		if (has_command) {
 			sensor_api_finish_command(command_error);

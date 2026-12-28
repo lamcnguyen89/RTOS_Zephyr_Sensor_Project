@@ -34,6 +34,8 @@ plugins {
         buildFeatures {
             compose = true
         }
+        // Ship the same dashboard files served by the ESP32 hotspot.
+        sourceSets.getByName("main").assets.srcDir(rootProject.file("../app/web"))
     }
 
   dependencies {

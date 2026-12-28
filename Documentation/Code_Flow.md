@@ -1,30 +1,32 @@
-# ESP32 sensor display code flow
+# Midnight Sensor Display code flow
 
-The computer builds the firmware and uploads it over USB. The ESP32 then runs
-Zephyr and draws readings from the Pimoroni Multi-Sensor Stick and Radiolink
-SE100 on the Adafruit OLED Bonnet. Button B opens the menu, the joystick
-highlights and selects an option, and Button A goes back or closes the menu.
+The ESP32 reads the sensors, runs the tracking tools, and owns the saved
+settings. Its Zephyr application thread publishes one shared snapshot. The OLED
+shows readings locally, while the USB terminal, Wi-Fi dashboard, and Android app
+read the snapshot and send commands back to the ESP32. The Android app embeds
+the same dashboard files used by the Wi-Fi hotspot.
 
 ```mermaid
 flowchart LR
-    Setup["Ubuntu setup script"] --> Workspace["Zephyr workspace, SDK, and Python tools"]
-    Workspace --> Hello["Optional Hello World flash and boot check"]
-    Workspace --> Build["Build the sensor display app"]
-    App["C sources, project config, and board overlay"] --> Build
-    Build --> Image["zephyr.bin"]
-    Image --> USB["Upload over USB with west flash"]
-    USB --> Boot["ESP32 boots Zephyr and runs main"]
-    Boot --> Read["Read the sensor for the current page"]
-    Read --> Draw["Format readings and update the OLED"]
-    Draw --> Wait["Wait for the next refresh"]
-    Wait --> Read
-    Controls["Bonnet buttons and joystick"] --> Event["Queue a debounced press"]
-    Event --> Wait
-    Wait --> Navigate["Handle menu, page, or unit changes"]
-    Navigate --> Read
-    GPS["SE100 GPS sends NMEA over UART2"] --> Fix["Cache the latest fix and receive time"]
-    Fix --> Read
+    Sensors["I²C sensors and GPS over UART2"] --> Main["ESP32 application thread"]
+    Controls["Bonnet buttons and joystick"] --> Main
+    Main --> OLED["OLED display"]
+    Main <--> Prefs["LittleFS preferences"]
+    Main --> API["Shared snapshot and JSON API"]
+    API -->|Queued commands| Main
+    API <--> USB["USB serial adapter"]
+    API <--> WiFi["Wi-Fi HTTP adapter"]
+    API <--> BLE["Bluetooth LE adapter"]
+    USB <--> Terminal["sensorctl.py"]
+    WiFi <--> Browser["Dashboard in browser"]
+    BLE <--> Android["Dashboard in Android WebView"]
 ```
+
+To follow an Android reading, start in [MainActivity.kt](../Android_App_ESP32_Sensor/app/src/main/java/com/example/esp32_sensor_android_app/MainActivity.kt),
+then read [WeatherBluetooth.kt](../Android_App_ESP32_Sensor/app/src/main/java/com/example/esp32_sensor_android_app/WeatherBluetooth.kt)
+alongside [sensor_ble.c](../app/src/sensor_ble.c). To follow a setting change,
+start at `send()` in [dashboard.js](../app/web/dashboard.js) and end at
+`apply_command()` in [main.c](../app/src/main.c).
 
 ## Set up the computer once
 
@@ -93,8 +95,11 @@ serial monitor before flashing.
    directory. The runner uses the image address and flash settings generated
    at build time. A successful upload ends with a board reset.
 
-The flashing script includes the USB dashboard and Wi-Fi hotspot by default.
-Pass `--usb-only` for a build without the hotspot.
+The default build layers `app/wifi.conf` and [app/ble.conf](../app/ble.conf)
+onto `app/prj.conf` to include USB, the Wi-Fi hotspot, and Bluetooth LE.
+Pass `--usb-only` to build the USB and OLED configuration. The dashboard
+HTML, JavaScript, CSS, font, and favicon are compressed and embedded in the
+Wi-Fi firmware at build time.
 
 Use `./scripts/flash_sensor_display.sh --build-only` to compile the sensor app
 with the board unplugged. This is separate from the installer's `--build-only`,
@@ -118,9 +123,19 @@ application afterward, open the serial console using the board's actual port.
 picocom --baud 115200 --flow n /dev/ttyUSB0
 ```
 
-The console shows the Zephyr boot banner and then messages from
-`sensor_display`. If you open the console after boot, wait for the next log
-from the active page or press EN/RESET with BOOT released to see startup again.
+The console shows the Zephyr boot banner and firmware logs. If you open it
+after boot, wait for the next log or press EN/RESET with BOOT released to see
+startup again. Close the console before opening the same USB port with
+`sensorctl.py`.
+
+## Build the Android app
+
+Open [Android_App_ESP32_Sensor](../Android_App_ESP32_Sensor/) in Android
+Studio. Its Gradle build packages the files in [app/web](../app/web/) as
+APK assets. An edit to those files reaches the Android dashboard when you
+rebuild and reinstall the APK. It reaches the ESP32-hosted dashboard when
+you rebuild and flash the firmware. Follow the [phone installation guide](../Android_App_ESP32_Sensor/BUILD_ON_PHONE.md)
+to run the Android app on a physical phone.
 
 ## How the build describes the hardware
 
@@ -171,11 +186,13 @@ first boot starts in Environment.
    It configures that sensor and the LSM6DS3TR-C, checks the BME280, and calls
    `se100_init()` to detect and initialize the compass. The first conversions
    get another 250 ms to complete.
-2. Every 500 ms, the main loop checks the GPS stream and formats the menu or
-   the readings for the active page. When inversion, the active group, a page,
-   or a unit changes, the app saves the preferences to LittleFS. Clock format,
-   UTC offset, compass calibration, and declination update the same file. The **Reset** option
-   removes it.
+2. Each main-loop pass checks the GPS stream and samples the enabled sensors.
+   The usual refresh interval is 500 ms. Compass calibration can use a
+   shorter interval. The loop applies any waiting API command, advances
+   tracking and calibration, and publishes the shared snapshot before
+   acknowledging the command. It also formats the active OLED page or menu.
+   Settings such as unit choices, clock format, UTC offset, and declination
+   are saved in LittleFS.
 3. `prepare_display()` probes the OLED on I²C. It retries about once a second
    until the panel responds, then initializes the driver and allocates the
    character framebuffer with a 10×16 font. The screen fits a title and three
@@ -190,10 +207,11 @@ first boot starts in Environment.
 The code reads temperature, humidity, and pressure from one BME280 sample via
 `sensor_sample_fetch()` followed by `sensor_channel_get()` for each channel.
 Zephyr reports pressure in kPa. `read_weather()` converts it to pascals to
-format the Environment page or pass it to `format_altitude()`. The altitude
-formula uses the ratio of measured pressure to the sea-level pressure from
-`prj.conf`. It estimates meters, which the app can also display in feet.
-See the [altitude reference instructions](../README.md#altitude-reference)
+format the Environment page and publish the shared snapshot. The altitude
+formula uses the ratio of measured pressure to the sea-level pressure.
+The default reference comes from `prj.conf`, and a saved calibration can
+replace it. The result is in meters, which clients can also display in feet.
+See the [altitude calibration instructions](../README.md#calibrate-estimated-altitude)
 for how to set a local reference.
 
 [`Pimoroni_Stick_Sensor.c`](../app/src/Pimoroni_Stick_Sensor.c) configures the other two chips
@@ -212,7 +230,95 @@ GPS latitude and longitude to MGRS for the position page. The compass pages read
 the active magnetometer through Zephyr's sensor API and show the field or
 an approximate heading from the horizontal components.
 
-### How a control press reaches the screen
+## How clients read data and change settings
+
+[`sensor_api.h`](../app/src/sensor_api.h) defines `sensor_snapshot`. The
+snapshot includes a sample timestamp, sensor status codes and readings,
+GPS and compass state, tracking sessions, and preferences. In
+[`sensor_api.c`](../app/src/sensor_api.c), `sensor_api_publish()` updates the
+shared copy under a mutex. A reader calls `sensor_api_get_snapshot()` to take
+its own copy, then releases the mutex before encoding or sending data.
+`get_state` returns the whole snapshot by default or a single group such as
+`gps` or `settings`. The API includes `sampled_ms` and `age_ms` so clients can
+judge freshness. The `bluetooth` group queries the current transport counters.
+
+| Transport | Firmware entry point | What the client sends and receives |
+| --- | --- | --- |
+| USB serial | [`sensor_usb.c`](../app/src/sensor_usb.c) | `@sensor ` followed by JSON and a newline, at 115200 baud. The UART interrupt collects bytes. The USB worker processes whole lines and serializes outgoing replies with console logs. [`sensorctl.py`](../scripts/sensorctl.py) uses the prefix and request ID to match replies. |
+| Wi-Fi hotspot | [`sensor_wifi.c`](../app/src/sensor_wifi.c) | HTTP at `192.168.4.1`. The ESP32 serves the dashboard assets. `GET /api/v1` returns a snapshot and `POST /api/v1` accepts JSON requests. |
+| Android over BLE | [`sensor_ble.c`](../app/src/sensor_ble.c) | The phone writes a newline-terminated JSON request in GATT fragments. The ESP32 returns JSON via notifications, preceded by a two-byte little-endian length. |
+
+All three transports call `sensor_api_reply()`. For reads, it serializes a
+snapshot. For a command such as `set_declination_minutes`, it validates the
+request and queues a `sensor_command`. A command mutex gives one transport
+ownership of the pending operation and its result. The application thread
+applies the change, saves preferences when required, publishes the updated
+snapshot, and signals the waiting transport. This is why a change made in
+one client appears in the others on their next poll. The wire protocol stores
+declination as signed arcminutes, while the web, Android, and USB dashboards
+format it as degrees and minutes. See the [list of API operations](../README.md#protocol-version-1).
+
+## Android connection and dashboard flow
+
+1. [MainActivity.kt](../Android_App_ESP32_Sensor/app/src/main/java/com/example/esp32_sensor_android_app/MainActivity.kt)
+   opens the dashboard immediately and starts one automatic connection attempt
+   per ViewModel. It requests Android permissions and prompts to turn on
+   Bluetooth when needed. If the connection ends, the **Connect** button lets
+   the user retry.
+2. [WeatherBluetooth.kt](../Android_App_ESP32_Sensor/app/src/main/java/com/example/esp32_sensor_android_app/WeatherBluetooth.kt)
+   scans for the advertised service UUID, connects as a GATT client,
+   negotiates the ATT MTU (the maximum packet size), and discovers the
+   characteristics. It subscribes to the compact weather stream and uses the
+   first valid packet to mark the stream ready. [WeatherReading.kt](../Android_App_ESP32_Sensor/app/src/main/java/com/example/esp32_sensor_android_app/WeatherReading.kt)
+   decodes that 14-byte packet. The firmware sends it about once per second.
+3. [BluetoothDashboard.kt](../Android_App_ESP32_Sensor/app/src/main/java/com/example/esp32_sensor_android_app/BluetoothDashboard.kt)
+   loads the APK's dashboard files into a WebView at a local origin. It
+   serves an allowlist of bundled files and gives the dashboard's main page
+   a message port. The same [dashboard.js](../app/web/dashboard.js) sends
+   JSON over that port on Android and uses HTTP when a browser opens the
+   ESP32 hotspot.
+4. On its first JSON request, the ViewModel subscribes to the reply
+   characteristic. Dashboard requests and the reply subscription require an
+   encrypted BLE session, so Android may prompt for pairing. The ESP32 does
+   not save pairing keys. A new connection may prompt again. The ESP32
+   accepts one BLE client at a time.
+5. Android sends one request at a time. Each write waits for its GATT
+   acknowledgment before the next fragment is sent. The firmware's BLE
+   receive callback assembles the request, then wakes the BLE worker to call
+   `sensor_api_reply()`. Android waits for the final write acknowledgment
+   and the full reply before passing the result to JavaScript. The dashboard
+   uses the next snapshot to update readings and controls.
+
+```mermaid
+sequenceDiagram
+    participant Page as dashboard.js in WebView
+    participant Phone as WeatherBluetooth
+    participant Radio as ESP32 BLE worker
+    participant API as sensor_api.c
+    participant Main as ESP32 application thread
+    Page->>Phone: JSON through the message port
+    Phone->>Radio: Acknowledged GATT writes
+    Radio->>API: Complete JSON request
+    alt Read sensor state
+        API->>API: Copy and encode the latest snapshot
+    else Change a setting or run a tool
+        API->>Main: Queue the command
+        Main-->>API: Publish updated state and signal completion
+    end
+    API-->>Radio: JSON reply
+    Radio-->>Phone: Length prefix and reply notifications
+    Phone-->>Page: Complete reply through the message port
+```
+
+The ViewModel holds the BLE connection across Android Activity recreation.
+It posts GATT callbacks to the main thread and checks that each callback
+belongs to the current connection. The WebView owns its own message port,
+which closes when the view is released. If a transfer times out, the app
+closes the BLE session, reports the error, and lets the user reconnect.
+The dashboard checks the sample age before showing **Live** and disables
+controls when readings are stale or a command is pending.
+
+## How a Bonnet control press reaches the OLED
 
 Zephyr's `gpio-keys` driver waits for the switch to settle and emits an input
 event on each press or release. `bonnet_input_cb()` listens to the Bonnet
@@ -223,7 +329,7 @@ setting and redraws the menu. On data screens, Left and Right change pages,
 and Up and Down change units or select compass calibration. Input updates appear on
 the next draw, which the main thread performs immediately after a change.
 
-### Reading errors and serial output
+## Debug the data path
 
 The app logs readings after a page or unit change, then every four seconds. The
 serial output remains available if OLED initialization fails. A sensor that
@@ -233,7 +339,16 @@ error when its code first appears or changes, so a steady failure does not fill
 the terminal with repeats. The Light & prox page can also show `Lux invalid`
 or `Saturated` when the chip reports unusable measurements.
 
-To follow a reading through the code, start with `main()` and `read_page()` in
-`main.c`. For light or motion, follow the call into `Pimoroni_Stick_Sensor.c` to see
-which bytes come from the chip. Then return to `draw_screen()` to see how the
-string for that reading reaches the OLED.
+To check what the board has published and whether BLE is active, run these
+from the repository root with the USB port free:
+
+```bash
+.venv/bin/python scripts/sensorctl.py json --group environment
+.venv/bin/python scripts/sensorctl.py json --group bluetooth
+```
+
+On Android, use Logcat to inspect connection and pairing events. If the USB
+snapshot contains the expected reading and the Android dashboard does not,
+follow the reply from `reply_to_request()` in `sensor_ble.c` to
+`receiveDashboard()` in `WeatherBluetooth.kt`, then check `refresh()` in
+`dashboard.js`.

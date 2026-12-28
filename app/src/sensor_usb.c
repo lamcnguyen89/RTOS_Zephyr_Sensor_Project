@@ -89,8 +89,9 @@ static void usb_worker(void *a, void *b, void *c)
 	ARG_UNUSED(a);
 	ARG_UNUSED(b);
 	ARG_UNUSED(c);
-	static char line[SENSOR_API_REQUEST_SIZE + sizeof(API_PREFIX)];
-	static char reply[SENSOR_API_RESPONSE_SIZE];
+	/* The worker fills these scratch buffers before sending any of their contents. */
+	static __noinit char line[SENSOR_API_REQUEST_SIZE + sizeof(API_PREFIX)];
+	static __noinit char reply[SENSOR_API_RESPONSE_SIZE];
 	size_t used = 0;
 	bool oversized = false;
 	uint8_t byte;
@@ -125,6 +126,7 @@ static void usb_worker(void *a, void *b, void *c)
 				}
 				continue;
 			}
+			/* The prefix separates API lines from ordinary console traffic on UART0. */
 			if (used > sizeof(API_PREFIX) - 1 &&
 			    memcmp(line, API_PREFIX, sizeof(API_PREFIX) - 1) == 0) {
 				if (used && line[used - 1] == '\r') {

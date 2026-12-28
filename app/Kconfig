@@ -14,6 +14,10 @@ config SENSOR_API_HOTSPOT
 	bool "Serve the sensor API over an ESP32 access point"
 	default n
 
+config SENSOR_API_BLE
+	bool "Stream environmental readings over Bluetooth LE"
+	depends on BT_PERIPHERAL
+
 config SENSOR_WIFI_PASSWORD
 	string "WPA2 password for the standalone hotspot"
 	depends on SENSOR_API_HOTSPOT

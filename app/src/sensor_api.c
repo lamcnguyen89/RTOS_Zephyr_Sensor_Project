@@ -1,4 +1,5 @@
 #include "sensor_api.h"
+#include "sensor_ble.h"
 
 #include <inttypes.h>
 #include <math.h>
@@ -23,6 +24,19 @@ void sensor_api_publish(const struct sensor_snapshot *snapshot)
 	latest = *snapshot;
 	has_snapshot = true;
 	k_mutex_unlock(&snapshot_lock);
+}
+
+/* Hold the lock only long enough to copy. Encoding and transport I/O use that copy. */
+bool sensor_api_get_snapshot(struct sensor_snapshot *snapshot)
+{
+	k_mutex_lock(&snapshot_lock, K_FOREVER);
+	bool ready = has_snapshot;
+
+	if (ready) {
+		*snapshot = latest;
+	}
+	k_mutex_unlock(&snapshot_lock);
+	return ready;
 }
 
 bool sensor_api_take_command(struct sensor_command *command)
@@ -103,6 +117,7 @@ static const char *run_command(const struct api_request *request, uint64_t field
 			.value = request->value,
 		};
 
+		/* One command owns the queue and its completion signal across all transports. */
 		k_mutex_lock(&command_lock, K_FOREVER);
 		k_msgq_put(&commands, &command, K_FOREVER);
 		k_sem_take(&command_done, K_FOREVER);
@@ -341,6 +356,24 @@ static void write_settings(struct json_writer *writer, const struct sensor_snaps
 	append(writer, "}}");
 }
 
+/* Read current transport diagnostics so a USB or Wi-Fi client can inspect the BLE link. */
+static void write_bluetooth(struct json_writer *writer, const struct sensor_snapshot *snapshot)
+{
+	ARG_UNUSED(snapshot);
+#if defined(CONFIG_SENSOR_API_BLE)
+	struct sensor_ble_status status;
+
+	sensor_ble_get_status(&status);
+	append(writer, "\"bluetooth\":{\"state\":\"%s\",\"name\":\"%s\","
+	       "\"notifications_queued\":%" PRIu32 ",\"notify_errors\":%" PRIu32
+	       ",\"last_error\":%d,\"disconnect_reason\":%u}",
+	       status.state, CONFIG_BT_DEVICE_NAME, status.notifications_queued,
+	       status.notify_errors, status.last_error, (unsigned int)status.disconnect_reason);
+#else
+	append(writer, "\"bluetooth\":{\"state\":\"disabled\"}");
+#endif
+}
+
 static const struct {
 	const char *name;
 	void (*write)(struct json_writer *, const struct sensor_snapshot *);
@@ -349,18 +382,14 @@ static const struct {
 	{"gps", write_gps},
 	{"tools", write_tools},
 	{"settings", write_settings},
+	{"bluetooth", write_bluetooth},
 };
 
 static const char *write_snapshot(struct json_writer *writer, const struct api_request *request)
 {
 	struct sensor_snapshot snapshot;
 
-	k_mutex_lock(&snapshot_lock, K_FOREVER);
-	bool ready = has_snapshot;
-
-	snapshot = latest;
-	k_mutex_unlock(&snapshot_lock);
-	if (!ready) {
+	if (!sensor_api_get_snapshot(&snapshot)) {
 		return "starting";
 	}
 
@@ -381,6 +410,7 @@ static const char *write_snapshot(struct json_writer *writer, const struct api_r
 	return matched ? NULL : "unknown_group";
 }
 
+/* All three transports use the same request IDs, commands and response fields. */
 int sensor_api_reply(char *request, size_t length, char *reply, size_t capacity)
 {
 	struct api_request parsed = {0};

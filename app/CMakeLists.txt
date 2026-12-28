@@ -19,6 +19,11 @@ target_sources(app PRIVATE
   src/walking.c
 )
 
+# Build each radio adapter only when its Zephyr configuration is enabled.
+if(CONFIG_SENSOR_API_BLE)
+  target_sources(app PRIVATE src/sensor_ble.c)
+endif()
+
 if(CONFIG_SENSOR_API_HOTSPOT)
   target_sources(app PRIVATE src/sensor_wifi.c)
   foreach(asset index.html dashboard.css dashboard.js pixelify-sans.woff2 favicon.ico)

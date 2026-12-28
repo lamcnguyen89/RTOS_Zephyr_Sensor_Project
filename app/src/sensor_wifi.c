@@ -27,9 +27,11 @@ static int api_http(struct http_client_ctx *client, enum http_data_status status
 		    void *user_data)
 {
 	ARG_UNUSED(user_data);
-	/* Zephyr's dynamic resource has a single transaction holder. */
-	static char incoming[SENSOR_API_REQUEST_SIZE + 1];
-	static char reply[SENSOR_API_RESPONSE_SIZE];
+	/* Zephyr gives one client at a time this resource. Fill the scratch buffers
+	 * from the current HTTP transaction before passing them to the shared API.
+	 */
+	static __noinit char incoming[SENSOR_API_REQUEST_SIZE + 1];
+	static __noinit char reply[SENSOR_API_RESPONSE_SIZE];
 	static size_t size;
 	static bool too_large;
 	static bool json_content;
@@ -65,6 +67,7 @@ static int api_http(struct http_client_ctx *client, enum http_data_status status
 	if (too_large) {
 		response->status = HTTP_413_PAYLOAD_TOO_LARGE;
 	} else if (client->method == HTTP_GET) {
+		/* A dashboard poll without a body reads the full sensor snapshot. */
 		const char state[] = "{\"v\":1,\"id\":0,\"op\":\"get_state\"}";
 
 		memcpy(incoming, state, sizeof(state));

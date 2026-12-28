@@ -44,6 +44,42 @@ let poll;
 let commanding = false;
 let online = false;
 let requestId = 0;
+// Android serves these same files at a local WebView origin and supplies a BLE message port.
+const androidDashboard = location.origin === "https://esp32-dashboard.invalid";
+let androidPort;
+let androidRequest;
+
+if (androidDashboard) {
+  document.title = "Midnight Sensor Display";
+  const brand = byId("dashboard-brand");
+  brand.replaceChildren(brand.firstElementChild, document.title);
+  window.addEventListener("message", (event) => {
+    if (androidPort || event.data !== "esp32-dashboard" || event.ports.length !== 1) return;
+    androidPort = event.ports[0];
+    androidPort.onmessage = ({data}) => {
+      const request = androidRequest;
+      androidRequest = null;
+      if (request) {
+        try {
+          const {response, error} = JSON.parse(data);
+          if (error) request.reject(new Error(error));
+          else request.resolve(JSON.parse(response));
+        } catch (error) {
+          request.reject(error);
+        }
+      }
+    };
+    refresh();
+  });
+}
+
+function bluetoothApi(command) {
+  if (!androidPort) throw new Error("Waiting for the Android Bluetooth connection.");
+  return new Promise((resolve, reject) => {
+    androidRequest = {resolve, reject};
+    androidPort.postMessage(JSON.stringify(command));
+  });
+}
 
 function rows(id, values) {
   byId(id).replaceChildren(...values.map(([label, content]) => {
@@ -378,12 +414,36 @@ function drawChart() {
   pen.fillRect(latest[0] - 3, latest[1] - 3, 6, 6);
 }
 
+function renderBluetooth(bluetooth) {
+  const states = {
+    disabled: "Disabled", starting: "Starting", advertising: "Advertising",
+    connected: "Connected · waiting for subscription", streaming: "Streaming",
+    init_error: "Initialization failed", advertising_error: "Advertising failed · retrying",
+  };
+  if (!bluetooth) {
+    rows("bluetooth-data", [["Status", "Unavailable"]]);
+    return;
+  }
+  const fields = [["Status", states[bluetooth.state] ?? bluetooth.state]];
+  if (bluetooth.state !== "disabled") {
+    fields.push(
+      ["Device name", bluetooth.name],
+      ["Notifications queued", bluetooth.notifications_queued],
+      ["Notification errors", bluetooth.notify_errors],
+      ["Last Bluetooth error", bluetooth.last_error || dash],
+      ["Last disconnect (HCI)", bluetooth.disconnect_reason ? `0x${bluetooth.disconnect_reason.toString(16).padStart(2, "0")}` : dash],
+    );
+  }
+  rows("bluetooth-data", fields);
+}
+
 function render() {
   if (!snapshot) return;
   write("uptime", duration(snapshot.sampled_ms / 1000));
   renderEnvironment(snapshot);
   renderNavigation(snapshot);
   renderTracking(snapshot);
+  renderBluetooth(snapshot.bluetooth);
   syncControls();
   drawChart();
 }
@@ -400,20 +460,26 @@ function feedback(text, failed = false) {
   block.textContent = text;
 }
 
+// Both transports use the same request envelope, response checks, and error messages.
 async function api(command) {
   const id = command ? ++requestId : 0;
   const abort = new AbortController();
   const timeout = setTimeout(() => abort.abort(), 4000);
   try {
-    const response = await fetch("/api/v1", {
-      cache: "no-store", signal: abort.signal,
-      ...(command ? {
-        method: "POST", headers: {"Content-Type": "application/json"},
-        body: JSON.stringify({v: 1, id, ...command}),
-      } : {}),
-    });
-    if (!response.ok) throw new Error(`ESP32 returned HTTP ${response.status}`);
-    const reply = await response.json();
+    let reply;
+    if (androidDashboard) {
+      reply = await bluetoothApi({v: 1, id, ...(command || {op: "get_state"})});
+    } else {
+      const response = await fetch("/api/v1", {
+        cache: "no-store", signal: abort.signal,
+        ...(command ? {
+          method: "POST", headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({v: 1, id, ...command}),
+        } : {}),
+      });
+      if (!response.ok) throw new Error(`ESP32 returned HTTP ${response.status}`);
+      reply = await response.json();
+    }
     if (reply.v !== 1) throw new Error("Unsupported API version");
     if (reply.id !== id) throw new Error("Unexpected response from the ESP32");
     if (!reply.ok) throw new Error({
@@ -432,6 +498,7 @@ async function api(command) {
   }
 }
 
+// A poll reads fresh data while commands temporarily pause polling.
 function refresh() {
   if (poll || commanding) return;
   poll = (async () => {
@@ -443,10 +510,11 @@ function refresh() {
       write("freshness", online ? "Readings refresh about once a second." : `Last sample is ${Math.round(age / 1000)} s old.`);
       collectHistory(snapshot);
       render();
-    } catch {
+    } catch (error) {
       online = false;
       connection("offline", "Disconnected");
-      write("freshness", snapshot ? "Connection lost. Showing the last readings." : "Waiting for the ESP32. Check your Wi-Fi connection.");
+      write("freshness", snapshot ? "Connection lost. Showing the last readings." :
+        androidDashboard ? error.message : "Waiting for the ESP32. Check your Wi-Fi connection.");
       syncControls();
     } finally {
       poll = null;
@@ -460,6 +528,7 @@ async function send(operation, arguments_ = {}, field) {
   syncControls();
   feedback("");
   try {
+    // Finish an in-flight read before sending a write over the single BLE request channel.
     await poll;
     await api({op: operation, ...arguments_});
     if (field) delete field.dataset.dirty;

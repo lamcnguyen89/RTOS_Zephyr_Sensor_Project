@@ -3,6 +3,7 @@ package com.example.esp32_sensor_android_app
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
+/** Decoded form of the ESP32's compact BLE weather packet. Null fields are unavailable. */
 internal data class WeatherReading(
     val temperatureC: Double?,
     val humidityPercent: Double?,
@@ -16,6 +17,7 @@ internal data class WeatherReading(
             val flags = packet[1].toInt()
             if (flags and 8 != 0) return WeatherReading(null, null, null, true)
 
+            // Bytes 2–5 contain the board's sample uptime. The measurements start at byte 6.
             val data = ByteBuffer.wrap(packet).order(ByteOrder.LITTLE_ENDIAN)
             return WeatherReading(
                 temperatureC = if (flags and 1 != 0) data.getShort(6) / 100.0 else null,

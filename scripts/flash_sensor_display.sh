@@ -10,13 +10,13 @@ usage() {
     cat <<'EOF'
 Usage: flash_sensor_display.sh [--wifi | --usb-only] [--port DEVICE | --build-only]
 
-Build and flash the ESP32 sensor display app with the USB dashboard and Wi-Fi
-hotspot by default. Connect the board over USB and close other serial monitors.
+Build and flash the ESP32 sensor display app with USB, Wi-Fi and Bluetooth LE
+by default. Connect the board over USB and close other serial monitors.
 
   --port DEVICE   Use this serial device (otherwise use ESP32_PORT or detect
                   the only connected Silicon Labs CP2102 adapter).
-  --wifi          Include the standalone Wi-Fi hotspot and web dashboard (default).
-  --usb-only      Build the USB dashboard without the Wi-Fi hotspot.
+  --wifi          Include the standalone Wi-Fi dashboard and BLE (default).
+  --usb-only      Build the USB dashboard by itself.
   --build-only    Build without opening a serial port or flashing the board.
   -h, --help      Show this help.
 EOF
@@ -52,12 +52,13 @@ done
 project_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 build_dir="$project_root/build/sensor-display"
 build_args=()
+# USB is in the base app. The default build layers the hotspot and BLE configs on top.
 if [[ "$wifi" == true ]]; then
     build_dir="$project_root/build/sensor-display-wifi"
     wifi_conf="$project_root/app/wifi.conf"
     [[ -f "$wifi_conf" ]] ||
         die 'Missing app/wifi.conf. Run ./scripts/Zephyr_RTOS_Install.sh --wifi-config-only.'
-    build_args=(-- "-DEXTRA_CONF_FILE=$wifi_conf")
+    build_args=(-- "-DEXTRA_CONF_FILE=$wifi_conf;$project_root/app/ble.conf")
 fi
 export ZEPHYR_BASE="$project_root/zephyr"
 export ZEPHYR_TOOLCHAIN_VARIANT=zephyr

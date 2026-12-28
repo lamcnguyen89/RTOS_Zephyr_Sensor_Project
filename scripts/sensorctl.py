@@ -47,6 +47,7 @@ PANEL_COLORS = {
     "Return to start": "blue",
     "Sensor switches": "violet",
     "Device preferences": "cyan",
+    "Bluetooth": "blue",
 }
 
 OVERVIEW_MOON = (
@@ -210,6 +211,13 @@ def state_name(state):
     return state.replace("_", " ")
 
 
+def format_declination(arcminutes):
+    """Display the signed arcminutes from the protocol as degrees and minutes."""
+    degrees, minutes = divmod(abs(arcminutes), 60)
+    direction = " W" if arcminutes < 0 else " E" if arcminutes > 0 else ""
+    return f"{degrees}° {minutes:02d}′{direction}"
+
+
 def environment_panels(data):
     weather, light, motion = (data[key] for key in ("weather", "light", "motion"))
     units = data["settings"]["units"]
@@ -291,7 +299,7 @@ def gps_panels(data):
             f"Level        {heading(compass.get('heading_deg'), units[7])} ({north})",
             f"Tilt         {heading(tilt['heading_deg'], settings['fusion_units'][1], tilt=True)}  {tilt['status']}",
             f"Field  {axes(compass.get('field_ut'), 'mG' if units[8] else 'µT', 10 if units[8] else 1)}",
-            f"Declination  {declination:+d} arcmin",
+            f"Declination  {format_declination(declination)}",
             f"Calibrated   Level {'yes' if compass.get('level_calibrated') else 'no'} / Tilt {'yes' if tilt['calibrated'] else 'no'}",
             f"Calibration  {cal['state']}  {math.ceil(cal['remaining_ms'] / 1000)}s",
             f"Last result  {cal['level_result'] or '--'} / {cal['tilt_result'] or '--'}",
@@ -352,15 +360,34 @@ def settings_panels(data):
         enabled = not settings["disabled_mask"] & (1 << i)
         switches.append(StatusLine(f"{i + 1}  {name:<17} {'on' if enabled else 'off'}",
                                    "green" if enabled else "violet"))
+    # Earlier firmware can return a settings snapshot without BLE diagnostics.
+    bluetooth = data.get("bluetooth", {})
+    state = bluetooth.get("state", "unavailable")
+    status = {
+        "connected": "Connected, waiting for subscription",
+        "advertising_error": "Advertising failed, retrying",
+        "init_error": "Initialization failed",
+    }.get(state, state.capitalize())
+    bluetooth_lines = [status]
+    if bluetooth and state != "disabled":
+        reason = bluetooth["disconnect_reason"]
+        bluetooth_lines.extend([
+            f"Device name     {bluetooth['name']}",
+            f"Queued          {bluetooth['notifications_queued']}",
+            f"Notify errors   {bluetooth['notify_errors']}",
+            f"Last BLE error  {bluetooth['last_error'] or '—'}",
+            f"Last disconnect {f'0x{reason:02x}' if reason else '—'} (HCI)",
+        ])
     return [
         ("Sensor switches", switches),
         ("Device preferences", [
             f"Step length  {settings['step_cm']} cm",
             f"Clock        {settings['clock_hours']}-hour",
             f"UTC offset   {settings['utc_offset_minutes']:+d} min",
-            f"Declination  {settings['declination_minutes']:+d} arcmin",
+            f"Declination  {format_declination(settings['declination_minutes'])}",
             f"OLED invert  {'on' if settings['oled_inverted'] else 'off'}",
         ]),
+        ("Bluetooth", bluetooth_lines),
     ]
 
 
@@ -626,7 +653,8 @@ def main():
     modes = parser.add_subparsers(dest="mode")
     modes.add_parser("watch", help="open the full-screen dashboard (default)")
     dump = modes.add_parser("json", help="read JSON snapshots")
-    dump.add_argument("--group", choices=("all", "environment", "gps", "tools", "settings"), default="all")
+    dump.add_argument("--group", choices=("all", "environment", "gps", "tools", "settings", "bluetooth"),
+                      default="all")
     dump.add_argument("--follow", action="store_true", help="print one snapshot per line until Ctrl-C")
     action = modes.add_parser("command", help="send one protocol operation")
     action.add_argument("operation")
