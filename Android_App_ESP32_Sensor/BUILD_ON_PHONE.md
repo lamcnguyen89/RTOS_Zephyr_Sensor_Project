@@ -10,13 +10,29 @@ Android Studio can build, install, and launch the app on your phone over USB. On
 
 ## Set up your Pixel for USB debugging
 
-If you’ve already enabled USB debugging and authorized this computer, plug in your phone and skip to the next section.
+If you’ve already enabled USB debugging and authorized this computer, plug in your phone and choose a build method below.
 
 1. On the Pixel, open **Settings → About phone** and tap **Build number** seven times. Enter your screen-lock PIN if prompted.
 2. Open **Settings → System → Developer options** and turn on **USB debugging**. You can also search Settings for **USB debugging**.
 3. Connect the unlocked phone to your computer with a USB data cable. When the phone asks **Allow USB debugging?**, tap **Allow** for your development computer. See [Android’s Developer options guide](https://developer.android.com/studio/debug/dev-options).
 
-## Build and run
+## Build and install from the terminal
+
+From the repository root, run:
+
+```bash
+./scripts/install_android_app.sh
+```
+
+The [script](../scripts/install_android_app.sh) runs the project's Gradle Wrapper
+to build a debug APK, then installs it with `adb install -r`. This updates the
+app in place and keeps its data. Open **Midnight Sensor Display** on the phone
+when the install finishes. Use `--install-only` if you already built the APK,
+or `--serial DEVICE` to choose a phone when more than one is connected. Find
+device serials with `adb devices` using the ADB executable in your SDK's
+`platform-tools` folder. See [Build from the command line](https://developer.android.com/build/building-cmdline).
+
+## Build and run in Android Studio
 
 1. In Android Studio’s top toolbar, select the **app** run configuration.
 2. Select your **Pixel 3a XL** in the device dropdown.
